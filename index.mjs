@@ -12,12 +12,16 @@ const BOT_TOKEN  = process.env.BOT_TOKEN || '';
 const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:8080').replace(/\/$/, '');
 const PORT       = Number(process.env.PORT || 8080);
 const ADMIN_IDS  = new Set((process.env.ADMIN_IDS || '').split(',').filter(Boolean).map(Number));
-const DEV_USER   = process.env.DEV_USER ? Number(process.env.DEV_USER) : null;
+
+// DEV-режим принудительно отключён
+const DEV_USER = null;
+
 const START_BAL_POINTS = Number(process.env.START_BALANCE || 1000);
 const START_BAL_STARS  = Number(process.env.START_STARS || 0);
 
 const db = new Database('tolly.sqlite');
 db.pragma('journal_mode = WAL');
+
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -86,7 +90,7 @@ CREATE TABLE IF NOT EXISTS case_rigs (
 );
 `);
 
-// миграции для старых баз
+// Миграции для старых баз
 try { db.exec('ALTER TABLE users ADD COLUMN balance_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE cases ADD COLUMN price_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE case_items ADD COLUMN price_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
@@ -249,7 +253,11 @@ function openCase(userId, slug, currency) {
     .run(userId, win.id, win.name, win.rarity, win.price_points, win.price_stars || 0, win.image || '📦', now());
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(userId, 'case', price, currency, 0, 0, JSON.stringify({ slug, item: win.name, rarity: win.rarity }), seed, seedHash, clientSeed, nonce, now());
-  return { item: win, reel, rollIndex: 50, serverSeed: seed, serverSeedHash: seedHash };
+
+  // Редкая анимация 1/100 (плюс всегда для mythic/legendary)
+  const isRareAnim = (win.rarity === 'mythic' || win.rarity === 'legendary') || Math.random() < 0.01;
+
+  return { item: win, reel, rollIndex: 50, serverSeed: seed, serverSeedHash: seedHash, rareAnim: isRareAnim };
 }
 
 function playDice(userId, currency, bet, target) {
@@ -646,7 +654,8 @@ if (BOT_TOKEN) {
         try { await bot.api.sendMessage(u.tg_id, '✅ Баланс пополнен на ' + amount + ' ⭐'); } catch {}
       } catch (e) { console.error('payment error', e.message); }
     });
-    bot.start({ onStart: () => console.log('Bot started') });
+    bot.start({ onStart: () => console.log('Bot started') })
+      .catch(e => console.error('Bot polling error:', e.message));
   } catch (e) { console.error('Bot failed:', e.message); }
 }
 
