@@ -1,0 +1,51 @@
+/* Тряска экрана при редком дропе */
+@keyframes screenShake {
+  0%,100% { transform: translate(0,0) }
+  20% { transform: translate(-6px,4px) }
+  40% { transform: translate(6px,-4px) }
+  60% { transform: translate(-4px,-3px) }
+  80% { transform: translate(4px,3px) }
+}
+.shake { animation: screenShake .45s ease; }
+
+/* Оверлей редкого дропа 1/100 */
+#rareOverlay {
+  position: fixed; inset: 0; z-index: 9999; pointer-events: none;
+  display: none; align-items: center; justify-content: center; flex-direction: column;
+  background: radial-gradient(circle, rgba(255,184,0,.5) 0%, rgba(168,85,247,.38) 40%, rgba(0,0,0,.88) 82%);
+  animation: rareFlash 1.7s ease forwards;
+}
+#rareOverlay.show { display: flex; }
+@keyframes rareFlash {
+  0% { opacity: 0; transform: scale(1.35); }
+  15% { opacity: 1; transform: scale(1); }
+  82% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.rare-title {
+  font-size: clamp(26px, 7vw, 48px); font-weight: 900; color: #fff;
+  text-shadow: 0 0 24px #ffb800, 0 0 60px #a855f7;
+  letter-spacing: 2px; text-transform: uppercase;
+  animation: rarePop .5s cubic-bezier(.2,1.6,.4,1);
+  text-align: center; padding: 0 16px;
+}
+.rare-sub {
+  margin-top: 10px; font-size: clamp(15px, 4vw, 22px);
+  color: #ffe082; font-weight: 800; text-align: center;
+}
+@keyframes rarePop {
+  0% { transform: scale(.2) rotate(-8deg); opacity: 0; }
+  100% { transform: scale(1) rotate(0); opacity: 1; }
+}
+.rare-particle {
+  position: fixed; width: 10px; height: 10px; border-radius: 50%;
+  pointer-events: none; z-index: 9998;
+  box-shadow: 0 0 14px currentColor;
+}
+
+/* 3D-канвас внутри карточки кейса */
+.case-stage canvas {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
