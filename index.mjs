@@ -13,7 +13,6 @@ const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL ||
 const PORT       = Number(process.env.PORT || 8080);
 const ADMIN_IDS  = new Set((process.env.ADMIN_IDS || '').split(',').filter(Boolean).map(Number));
 
-// DEV-режим принудительно отключён
 const DEV_USER = null;
 
 const START_BAL_POINTS = Number(process.env.START_BALANCE || 1000);
@@ -98,29 +97,40 @@ try { db.exec('ALTER TABLE case_items ADD COLUMN image TEXT'); } catch {}
 try { db.exec('ALTER TABLE inventory ADD COLUMN price_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE inventory ADD COLUMN image TEXT'); } catch {}
 
+// Переводим старые эмодзи-картинки в пути к файлам
+try {
+  db.exec("UPDATE cases SET image = '/images/cases/' || slug || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')");
+} catch {}
+try {
+  db.exec("UPDATE case_items SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')");
+} catch {}
+try {
+  db.exec("UPDATE inventory SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')");
+} catch {}
+
 (function seedCases() {
   if (db.prepare('SELECT COUNT(*) c FROM cases').get().c > 0) return;
   const cases = [
-    ['free24','Free 24h','🎁',0],['free','Free','🆓',10],['farm','Farm','🌾',50],
-    ['winter','Winter','❄️',100],['hell','Hell','🔥',150],['heaven','Heaven','😇',200],
-    ['movie','Movie','🎬',250],['telegram','Telegram','✈️',300],['space','Space','🚀',400],
-    ['18plus','18+','🔞',450],['money','Money','💰',500],['pepe','Pepe','🐸',550],
-    ['black','Black','⚫',750],['onyx','Onyx Black','🖤',1000],['arm','Arm','💪',1100],
-    ['heart','Heart','❤️',1200],['oscar','Oscar','🏆',1300],['fortune','Fortune','🍀',1400],
-    ['ring','Ring','💍',1500],['gem','Gem','💎',1700],['magic','Magic','🪄',1800],
-    ['peach','Peach','🍑',1900],['snoop','Snoop','🎤',2000],['kitty','Kitty','🐱',2200],
-    ['cap','Cap','🧢',2400],['epic','Epic','🥇',2600],['vip','VIP','👑',5000],['elite','Elite','⭐',10000]
+    ['free24','Free 24h',0],['free','Free',10],['farm','Farm',50],
+    ['winter','Winter',100],['hell','Hell',150],['heaven','Heaven',200],
+    ['movie','Movie',250],['telegram','Telegram',300],['space','Space',400],
+    ['18plus','18+',450],['money','Money',500],['pepe','Pepe',550],
+    ['black','Black',750],['onyx','Onyx Black',1000],['arm','Arm',1100],
+    ['heart','Heart',1200],['oscar','Oscar',1300],['fortune','Fortune',1400],
+    ['ring','Ring',1500],['gem','Gem',1700],['magic','Magic',1800],
+    ['peach','Peach',1900],['snoop','Snoop',2000],['kitty','Kitty',2200],
+    ['cap','Cap',2400],['epic','Epic',2600],['vip','VIP',5000],['elite','Elite',10000]
   ];
-  const rarities = [['common',81,0.2,'📦'],['rare',15,0.8,'🔷'],['epic',4,3,'⭐'],['legendary',1,10,'🏆'],['mythic',1,50,'💎']];
+  const rarities = [['common',81,0.2],['rare',15,0.8],['epic',4,3],['legendary',1,10],['mythic',1,50]];
   const ic = db.prepare('INSERT INTO cases (slug, name, image, price_points, price_stars, is_active) VALUES (?, ?, ?, ?, ?, 1)');
   const ii = db.prepare('INSERT INTO case_items (case_id, name, rarity, weight, price_points, price_stars, image) VALUES (?, ?, ?, ?, ?, ?, ?)');
-  for (const [slug, name, emoji, price] of cases) {
+  for (const [slug, name, price] of cases) {
     const stars = Math.max(0, Math.round(price / 10));
-    const cid = ic.run(slug, name, emoji, price, stars).lastInsertRowid;
-    for (const [rarity, weight, mult, rEmoji] of rarities) {
+    const cid = ic.run(slug, name, '/images/cases/' + slug + '.png', price, stars).lastInsertRowid;
+    for (const [rarity, weight, mult] of rarities) {
       for (let i = 1; i <= 3; i++) {
         const pp = Math.max(1, Math.floor(price * mult));
-        ii.run(cid, name + ' ' + rarity + ' #' + i, rarity, weight, pp, Math.max(0, Math.round(pp / 10)), rEmoji);
+        ii.run(cid, name + ' ' + rarity + ' #' + i, rarity, weight, pp, Math.max(0, Math.round(pp / 10)), '/images/items/' + rarity + '.png');
       }
     }
   }
@@ -250,11 +260,10 @@ function openCase(userId, slug, currency) {
   for (let i = 0; i < 60; i++) reel.push(i === 50 ? win : items[Math.floor(Math.random() * items.length)]);
 
   db.prepare('INSERT INTO inventory (user_id, item_id, name, rarity, price_points, price_stars, image, acquired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, win.id, win.name, win.rarity, win.price_points, win.price_stars || 0, win.image || '📦', now());
+    .run(userId, win.id, win.name, win.rarity, win.price_points, win.price_stars || 0, win.image || '/images/items/' + win.rarity + '.png', now());
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'case', price, currency, 0, 0, JSON.stringify({ slug, item: win.name, rarity: win.rarity }), seed, seedHash, clientSeed, nonce, now());
+    .run(userId, 'case', price, currency, 0, 0, JSON.stringify({ slug, item: win.name, rarity: win.rarity, image: win.image }), seed, seedHash, clientSeed, nonce, now());
 
-  // Редкая анимация 1/100 (плюс всегда для mythic/legendary)
   const isRareAnim = (win.rarity === 'mythic' || win.rarity === 'legendary') || Math.random() < 0.01;
 
   return { item: win, reel, rollIndex: 50, serverSeed: seed, serverSeedHash: seedHash, rareAnim: isRareAnim };
@@ -452,7 +461,6 @@ app.get('/api/leaderboard', (_req, res) => {
   res.json({ rows });
 });
 
-// ---- STARS ----
 let bot = null;
 app.post('/api/stars/invoice', async (req, res) => {
   try {
@@ -462,7 +470,7 @@ app.post('/api/stars/invoice', async (req, res) => {
     const payload = JSON.stringify({ userId: req.user.id, amount, ts: Date.now() });
     const link = await bot.api.createInvoiceLink(
       'Tolly Gift Stars',
-      'Пополнение баланса на ' + amount + ' ⭐',
+      'Пополнение баланса на ' + amount + ' Stars',
       payload,
       '',
       'XTR',
@@ -474,7 +482,6 @@ app.post('/api/stars/invoice', async (req, res) => {
   }
 });
 
-// ---- ADMIN ----
 app.get('/api/admin/overview', adminOnly, (req, res) => {
   const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
   const stars = db.prepare("SELECT COALESCE(SUM(amount),0) s FROM transactions WHERE type='deposit' AND currency='stars'").get().s;
@@ -543,7 +550,6 @@ app.get('/api/admin/transactions', adminOnly, (req, res) => {
   res.json({ rows });
 });
 
-// ---- ROCKET ----
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
 let rocket = null, rocketHistory = [], rocketTimer = null;
@@ -632,7 +638,7 @@ if (BOT_TOKEN) {
     bot.command('start', async (ctx) => {
       const payload = ctx.match ? ctx.match.toString() : '';
       const url = PUBLIC_URL + (payload ? '?startapp=' + encodeURIComponent(payload) : '');
-      await ctx.reply('🎁 Tolly Gift', { reply_markup: { inline_keyboard: [[{ text: '🚀 Открыть Tolly Gift', web_app: { url } }]] } });
+      await ctx.reply('Tolly Gift', { reply_markup: { inline_keyboard: [[{ text: 'Открыть Tolly Gift', web_app: { url } }]] } });
     });
     bot.on('pre_checkout_query', async (ctx) => {
       try { await ctx.answerPreCheckoutQuery(true); } catch (e) {}
@@ -651,7 +657,7 @@ if (BOT_TOKEN) {
         credit(userId, 'stars', amount);
         db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)')
           .run(userId, 'deposit', 'stars', amount, JSON.stringify({ via: 'telegram_stars', charge_id: sp.telegram_payment_charge_id }), now());
-        try { await bot.api.sendMessage(u.tg_id, '✅ Баланс пополнен на ' + amount + ' ⭐'); } catch {}
+        try { await bot.api.sendMessage(u.tg_id, 'Баланс пополнен на ' + amount + ' Stars'); } catch {}
       } catch (e) { console.error('payment error', e.message); }
     });
     bot.start({ onStart: () => console.log('Bot started') })
