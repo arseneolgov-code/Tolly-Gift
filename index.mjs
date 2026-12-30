@@ -189,6 +189,14 @@ function adminOnly(req, res, next) {
   next();
 }
 
+/* === FIX: алиасы для новых маршрутов (PROMO V2 / AUTHOR CODES) === */
+const authAdmin = adminOnly;
+const authUser = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ error: 'unauthorized' });
+  next();
+};
+/* === /FIX === */
+
 function debitAndNonce(userId, currency, amount) {
   const col = currency === 'stars' ? 'balance_stars' : 'balance_points';
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
@@ -469,7 +477,7 @@ app.get('/api/deposit/mine', (req, res) => {
   res.json({ rows });
 });
 
-/* ---- PROMO ---- */
+/* ---- PROMO (legacy) ---- */
 app.post('/api/promo/redeem', (req, res) => {
   const code = String(req.body.code || '').trim().toUpperCase();
   if (!code) return res.status(400).json({ error: 'empty' });
@@ -577,6 +585,8 @@ app.post('/api/admin/deposit/approve', adminOnly, (req, res) => {
   credit(d.user_id, 'stars', amt);
   db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(d.user_id, 'deposit', 'stars', amt, JSON.stringify({ via: d.method, deposit_id: d.id }), now());
+  /* === FIX: 5% автору при одобрении депозита === */
+  try { creditAuthorFromDeposit(d.user_id, amt); } catch(e){ console.error('[deposit author bonus]', e); }
   res.json({ ok: true });
 });
 app.post('/api/admin/deposit/reject', adminOnly, (req, res) => {
@@ -585,7 +595,7 @@ app.post('/api/admin/deposit/reject', adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-/* ---- PROMOS ADMIN ---- */
+/* ---- PROMOS ADMIN (legacy) ---- */
 app.get('/api/admin/promos', adminOnly, (req, res) => {
   res.json({ rows: db.prepare('SELECT * FROM promos ORDER BY id DESC LIMIT 100').all() });
 });
@@ -687,10 +697,6 @@ io.on('connection', (socket) => {
   });
 });
 
-app.get('*', (_req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
-
 if (BOT_TOKEN) {
   try {
     const { Bot } = await import('grammy');
@@ -715,6 +721,8 @@ if (BOT_TOKEN) {
         credit(userId, 'stars', amount);
         db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)')
           .run(userId, 'deposit', 'stars', amount, JSON.stringify({ via: 'telegram_stars', charge_id: sp.telegram_payment_charge_id }), now());
+        /* === FIX: 5% автору за Stars-депозит === */
+        try { creditAuthorFromDeposit(userId, amount); } catch(e){ console.error('[stars author bonus]', e); }
         try { await bot.api.sendMessage(u.tg_id, 'Баланс пополнен на ' + amount + ' Stars'); } catch {}
       } catch (e) { console.error('payment error', e.message); }
     });
@@ -727,3 +735,177 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('Tolly Gift running on port ' + PORT);
   console.log('Telegram mode');
 });
+
+// ============================================================
+// PROMO V2 + AUTHOR CODES + 5% HOOK — единый блок
+// (все баги исправлены)
+// ============================================================
+
+// --- migrations ---
+try { db.exec("ALTER TABLE promos ADD COLUMN case_id INTEGER"); } catch {}
+try { db.exec("ALTER TABLE promos ADD COLUMN item_id INTEGER"); } catch {}
+try { db.exec("ALTER TABLE users  ADD COLUMN author_id INTEGER"); } catch {}
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS author_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT UNIQUE NOT NULL,
+  owner_user_id INTEGER NOT NULL,
+  total_stars INTEGER NOT NULL DEFAULT 0,
+  total_points INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+`);
+
+// Ensure promos table has needed columns
+try {
+  const cols = db.prepare('PRAGMA table_info(promos)').all().map(c => c.name);
+  if (cols.length === 0){
+    db.exec(`CREATE TABLE promos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT UNIQUE NOT NULL,
+      amount_stars INTEGER NOT NULL DEFAULT 0,
+      amount_points INTEGER NOT NULL DEFAULT 0,
+      max_uses INTEGER NOT NULL DEFAULT 0,
+      uses INTEGER NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1,
+      case_id INTEGER,
+      item_id INTEGER,
+      created_at INTEGER NOT NULL
+    )`);
+  } else {
+    const need = {
+      amount_stars: 'INTEGER NOT NULL DEFAULT 0',
+      amount_points: 'INTEGER NOT NULL DEFAULT 0',
+      max_uses: 'INTEGER NOT NULL DEFAULT 0',
+      uses: 'INTEGER NOT NULL DEFAULT 0',
+      active: 'INTEGER NOT NULL DEFAULT 1',
+      created_at: 'INTEGER NOT NULL DEFAULT 0',
+      case_id: 'INTEGER', item_id: 'INTEGER'
+    };
+    for (const [col, def] of Object.entries(need)){
+      if (!cols.includes(col)){ try { db.exec(`ALTER TABLE promos ADD COLUMN ${col} ${def}`); } catch {} }
+    }
+  }
+} catch(e){ console.error('[promos migration]', e); }
+
+/* === FIX: убрана дублирующая функция weightedPick.
+   Используется глобальная weightedPick(items, r) из верхней части файла. === */
+
+function creditAuthorFromDeposit(userId, starsAmount){
+  if (!userId || !starsAmount || starsAmount <= 0) return;
+  try {
+    const u = db.prepare('SELECT author_id FROM users WHERE id = ?').get(userId);
+    if (!u || !u.author_id) return;
+    const bonus = Math.floor(Number(starsAmount) * 0.05);
+    if (bonus <= 0) return;
+    db.prepare('UPDATE users SET balance_stars = balance_stars + ? WHERE id = ?').run(bonus, u.author_id);
+    db.prepare('UPDATE author_codes SET total_stars = total_stars + ? WHERE owner_user_id = ?').run(bonus, u.author_id);
+    db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?,?,?,?,?,?)')
+      .run(u.author_id, 'author_bonus', 'stars', bonus,
+           JSON.stringify({ from_user: userId, deposit: Number(starsAmount) }), now());
+  } catch(e){ console.error('[author bonus]', e); }
+}
+
+// --- PROMO V2 ---
+app.get('/api/admin/promos-v2', authAdmin, (req, res) => {
+  const rows = db.prepare(`SELECT p.*, c.name AS case_name FROM promos p LEFT JOIN cases c ON c.id = p.case_id ORDER BY p.id DESC`).all();
+  res.json({ rows });
+});
+
+app.post('/api/admin/promo-v2', authAdmin, (req, res) => {
+  const code = String(req.body.code || '').trim().toUpperCase();
+  const amount_stars  = Number(req.body.amount_stars)  || 0;
+  const amount_points = Number(req.body.amount_points) || 0;
+  const max_uses      = Number(req.body.max_uses)      || 0;
+  const case_id = req.body.case_id ? Number(req.body.case_id) : null;
+  const item_id = req.body.item_id ? Number(req.body.item_id) : null;
+  if (!code) return res.status(400).json({ error: 'empty_code' });
+  try {
+    db.prepare(`INSERT INTO promos (code, amount_stars, amount_points, max_uses, uses, active, case_id, item_id, created_at) VALUES (?,?,?,?,0,1,?,?,?)`)
+      .run(code, amount_stars, amount_points, max_uses, case_id, item_id, now());
+    res.json({ ok: true });
+  } catch(e){ res.status(400).json({ error: 'code_exists' }); }
+});
+
+app.delete('/api/admin/promo-v2/:id', authAdmin, (req, res) => {
+  db.prepare('DELETE FROM promos WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+app.post('/api/promo/redeem-v2', authUser, (req, res) => {
+  const code = String(req.body.code || '').trim().toUpperCase();
+  if (!code) return res.status(400).json({ error: 'empty' });
+  const promo = db.prepare('SELECT * FROM promos WHERE code = ? AND active = 1').get(code);
+  if (!promo) return res.status(404).json({ error: 'not_found' });
+  if (promo.max_uses > 0 && promo.uses >= promo.max_uses) return res.status(400).json({ error: 'limit_reached' });
+  if (db.prepare('SELECT 1 FROM promo_uses WHERE promo_id = ? AND user_id = ?').get(promo.id, req.user.id))
+    return res.status(400).json({ error: 'already_used' });
+
+  if (promo.amount_stars > 0) db.prepare('UPDATE users SET balance_stars = balance_stars + ? WHERE id = ?').run(promo.amount_stars, req.user.id);
+  if (promo.amount_points > 0) db.prepare('UPDATE users SET balance_points = balance_points + ? WHERE id = ?').run(promo.amount_points, req.user.id);
+
+  let grantedItem = null;
+  if (promo.case_id){
+    const items = db.prepare('SELECT * FROM case_items WHERE case_id = ?').all(promo.case_id);
+    if (items.length){
+      let chosen = promo.item_id ? items.find(i => i.id === promo.item_id) : null;
+      /* === FIX: передаём второй аргумент r (0..1) в global weightedPick === */
+      if (!chosen) chosen = weightedPick(items, Math.random());
+      if (chosen){
+        db.prepare(`INSERT INTO inventory (user_id, item_id, name, rarity, price_points, price_stars, image, status, acquired_at) VALUES (?,?,?,?,?,?,?,'owned',?)`)
+          .run(req.user.id, chosen.id, chosen.name, chosen.rarity, chosen.price_points, chosen.price_stars, chosen.image, now());
+        grantedItem = chosen;
+      }
+    }
+  }
+  /* === FIX: колонка created_at вместо несуществующей used_at === */
+  db.prepare('INSERT INTO promo_uses (promo_id, user_id, created_at) VALUES (?,?,?)').run(promo.id, req.user.id, now());
+  db.prepare('UPDATE promos SET uses = uses + 1 WHERE id = ?').run(promo.id);
+  res.json({ ok: true, stars: promo.amount_stars, points: promo.amount_points, item: grantedItem });
+});
+
+// --- AUTHOR CODES ---
+app.get('/api/admin/author-codes', authAdmin, (req, res) => {
+  const rows = db.prepare(`SELECT ac.*, u.username AS owner_username FROM author_codes ac LEFT JOIN users u ON u.id = ac.owner_user_id ORDER BY ac.id DESC`).all();
+  res.json({ rows });
+});
+
+app.post('/api/admin/author-code', authAdmin, (req, res) => {
+  const code  = String(req.body.code || '').trim().toUpperCase();
+  const owner = Number(req.body.owner_user_id);
+  if (!code || !owner) return res.status(400).json({ error: 'invalid' });
+  if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(owner)) return res.status(400).json({ error: 'owner_not_found' });
+  try {
+    db.prepare('INSERT INTO author_codes (code, owner_user_id, created_at) VALUES (?,?,?)').run(code, owner, now());
+    res.json({ ok: true });
+  } catch(e){ res.status(400).json({ error: 'code_exists' }); }
+});
+
+app.delete('/api/admin/author-code/:id', authAdmin, (req, res) => {
+  db.prepare('DELETE FROM author_codes WHERE id = ?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+app.post('/api/author-code/redeem', authUser, (req, res) => {
+  const code = String(req.body.code || '').trim().toUpperCase();
+  if (!code) return res.status(400).json({ error: 'empty' });
+  const ac = db.prepare('SELECT * FROM author_codes WHERE code = ?').get(code);
+  if (!ac) return res.status(404).json({ error: 'not_found' });
+  const me = db.prepare('SELECT author_id FROM users WHERE id = ?').get(req.user.id);
+  if (me.author_id) return res.status(400).json({ error: 'already_set' });
+  if (ac.owner_user_id === req.user.id) return res.status(400).json({ error: 'self_code' });
+  db.prepare('UPDATE users SET author_id = ? WHERE id = ?').run(ac.owner_user_id, req.user.id);
+  res.json({ ok: true, author_id: ac.owner_user_id });
+});
+
+// ============================================================
+// CATCH-ALL — регистрируется ПОСЛЕ всех API-маршрутов
+// (иначе app.get('*') перехватывает GET /api/admin/promos-v2
+//  и GET /api/admin/author-codes)
+// ============================================================
+app.get('*', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
+
+console.log('[patch] PROMO V2 + AUTHOR CODES loaded (fixed)');
