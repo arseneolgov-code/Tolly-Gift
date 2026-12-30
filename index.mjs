@@ -37,13 +37,14 @@ CREATE TABLE IF NOT EXISTS case_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   case_id INTEGER NOT NULL REFERENCES cases(id),
   name TEXT NOT NULL, rarity TEXT NOT NULL DEFAULT 'common',
-  weight INTEGER NOT NULL DEFAULT 1, price_points INTEGER NOT NULL DEFAULT 0
+  weight INTEGER NOT NULL DEFAULT 1, price_points INTEGER NOT NULL DEFAULT 0,
+  image TEXT
 );
 CREATE TABLE IF NOT EXISTS inventory (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id),
   item_id INTEGER, name TEXT NOT NULL, rarity TEXT,
-  price_points INTEGER NOT NULL DEFAULT 0,
+  price_points INTEGER NOT NULL DEFAULT 0, image TEXT,
   status TEXT NOT NULL DEFAULT 'owned', acquired_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS games_history (
@@ -54,6 +55,9 @@ CREATE TABLE IF NOT EXISTS games_history (
   created_at INTEGER NOT NULL
 );
 `);
+
+try { db.exec('ALTER TABLE case_items ADD COLUMN image TEXT'); } catch {}
+try { db.exec('ALTER TABLE inventory ADD COLUMN image TEXT'); } catch {}
 
 (function seedCases() {
   if (db.prepare('SELECT COUNT(*) c FROM cases').get().c > 0) return;
@@ -68,14 +72,14 @@ CREATE TABLE IF NOT EXISTS games_history (
     ['peach','Peach','🍑',1900],['snoop','Snoop','🎤',2000],['kitty','Kitty','🐱',2200],
     ['cap','Cap','🧢',2400],['epic','Epic','🥇',2600],['vip','VIP','👑',5000],['elite','Elite','⭐',10000]
   ];
-  const rarities = [['common',81,0.2],['rare',15,0.8],['epic',4,3],['legendary',1,10],['mythic',1,50]];
+  const rarities = [['common',81,0.2,'📦'],['rare',15,0.8,'🔷'],['epic',4,3,'⭐'],['legendary',1,10,'🏆'],['mythic',1,50,'💎']];
   const ic = db.prepare('INSERT INTO cases (slug, name, image, price_points, is_active) VALUES (?, ?, ?, ?, 1)');
-  const ii = db.prepare('INSERT INTO case_items (case_id, name, rarity, weight, price_points) VALUES (?, ?, ?, ?, ?)');
+  const ii = db.prepare('INSERT INTO case_items (case_id, name, rarity, weight, price_points, image) VALUES (?, ?, ?, ?, ?, ?)');
   for (const [slug, name, emoji, price] of cases) {
     const cid = ic.run(slug, name, emoji, price).lastInsertRowid;
-    for (const [rarity, weight, mult] of rarities) {
+    for (const [rarity, weight, mult, rEmoji] of rarities) {
       for (let i = 1; i <= 3; i++) {
-        ii.run(cid, name + ' ' + rarity + ' #' + i, rarity, weight, Math.max(1, Math.floor(price * mult)));
+        ii.run(cid, name + ' ' + rarity + ' #' + i, rarity, weight, Math.max(1, Math.floor(price * mult)), rEmoji);
       }
     }
   }
@@ -116,6 +120,7 @@ function verifyInitData(initData) {
 
 function upsertUser(tg, startParam) {
   let row = db.prepare('SELECT * FROM users WHERE tg_id = ?').get(tg.id);
+  const isAdmin = ADMIN_IDS.has(tg.id) ? 1 : 0;
   if (!row) {
     const refCode = crypto.randomBytes(4).toString('hex');
     let refBy = null;
@@ -124,9 +129,13 @@ function upsertUser(tg, startParam) {
       if (ref) refBy = ref.id;
     }
     const info = db.prepare('INSERT INTO users (tg_id, username, first_name, ref_code, ref_by, balance_points, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(tg.id, tg.username || null, tg.first_name || null, refCode, refBy, START_BAL, ADMIN_IDS.has(tg.id) ? 1 : 0, now());
+      .run(tg.id, tg.username || null, tg.first_name || null, refCode, refBy, START_BAL, isAdmin, now());
     row = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
     console.log('New user #' + row.id + ' @' + (tg.username || tg.id));
+  } else {
+    db.prepare('UPDATE users SET username = ?, first_name = ?, is_admin = ? WHERE id = ?')
+      .run(tg.username || null, tg.first_name || null, isAdmin, row.id);
+    row = db.prepare('SELECT * FROM users WHERE id = ?').get(row.id);
   }
   return row;
 }
@@ -137,6 +146,11 @@ function authMiddleware(req, res, next) {
   if (!v) return res.status(401).json({ error: 'unauthorized' });
   req.user = upsertUser(v.user, v.startParam);
   if (req.user.banned) return res.status(403).json({ error: 'banned' });
+  next();
+}
+
+function adminOnly(req, res, next) {
+  if (!req.user || (!req.user.is_admin && !DEV_USER)) return res.status(403).json({ error: 'admin_only' });
   next();
 }
 
@@ -161,10 +175,10 @@ function openCase(userId, slug) {
   const win = weightedPick(items, r);
   const reel = [];
   for (let i = 0; i < 60; i++) reel.push(i === 50 ? win : items[Math.floor(Math.random() * items.length)]);
-  db.prepare('INSERT INTO inventory (user_id, item_id, name, rarity, price_points, acquired_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(userId, win.id, win.name, win.rarity, win.price_points, now());
+  db.prepare('INSERT INTO inventory (user_id, item_id, name, rarity, price_points, image, acquired_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(userId, win.id, win.name, win.rarity, win.price_points, win.image || '📦', now());
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'case', c.price_points, 'points', 0, 0, JSON.stringify({ slug, item: win.name }), seed, seedHash, clientSeed, nonce, now());
+    .run(userId, 'case', c.price_points, 'points', 0, 0, JSON.stringify({ slug, item: win.name, rarity: win.rarity }), seed, seedHash, clientSeed, nonce, now());
   return { item: win, reel, rollIndex: 50, serverSeed: seed, serverSeedHash: seedHash };
 }
 
@@ -187,13 +201,13 @@ function playPlinko(userId, bet, risk) {
   const table = PLINKO[risk]; if (!table) throw new Error('bad_risk');
   const { clientSeed, nonce } = debitAndNonce(userId, bet);
   const seed = randSeed(), seedHash = hash(seed);
-  let pos = 0;
-  for (let i = 0; i < 8; i++) pos += hmacInt(seed, clientSeed, nonce * 100 + i, 2);
+  let pos = 0; const pathArr = [];
+  for (let i = 0; i < 8; i++) { const bit = hmacInt(seed, clientSeed, nonce * 100 + i, 2); pathArr.push(bit); pos += bit; }
   const mult = table[pos], payout = bet * mult;
   credit(userId, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(userId, 'plinko', bet, 'points', payout, mult, JSON.stringify({ risk, pos }), seed, seedHash, clientSeed, nonce, now());
-  return { pos, mult, payout, serverSeed: seed, serverSeedHash: seedHash };
+  return { pos, path: pathArr, mult, payout, serverSeed: seed, serverSeedHash: seedHash };
 }
 
 function playUpgrade(userId, bet, targetMult) {
@@ -210,16 +224,17 @@ function playUpgrade(userId, bet, targetMult) {
 }
 
 const CRAFTS = { safe: { mult: 3, chance: 0.97 / 3 }, normal: { mult: 5, chance: 0.97 / 5 }, risky: { mult: 100, chance: 0.97 / 100 } };
-function playCrafts(userId, bet, mode) {
+function playCrafts(userId, bet, mode, slot) {
   const cfg = CRAFTS[mode]; if (!cfg) throw new Error('bad_mode');
+  const s = Number(slot); if (isNaN(s) || s < 0 || s > 8) throw new Error('bad_slot');
   const { clientSeed, nonce } = debitAndNonce(userId, bet);
   const seed = randSeed(), seedHash = hash(seed);
-  const roll = hmacFloat(seed, clientSeed, nonce);
-  const win = roll < cfg.chance, payout = win ? bet * cfg.mult : 0;
+  const winningSlot = hmacInt(seed, clientSeed, nonce, 9);
+  const win = s === winningSlot, payout = win ? bet * cfg.mult : 0;
   if (payout) credit(userId, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'crafts', bet, 'points', payout, win ? cfg.mult : 0, JSON.stringify({ mode, roll, win }), seed, seedHash, clientSeed, nonce, now());
-  return { win, roll, multiplier: win ? cfg.mult : 0, payout, serverSeed: seed, serverSeedHash: seedHash };
+    .run(userId, 'crafts', bet, 'points', payout, win ? cfg.mult : 0, JSON.stringify({ mode, slot: s, winningSlot, win }), seed, seedHash, clientSeed, nonce, now());
+  return { win, slot: s, winningSlot, multiplier: win ? cfg.mult : 0, payout, serverSeed: seed, serverSeedHash: seedHash };
 }
 
 const RACE_CHARS = ['Ice','Fire','Shadow','Storm','Leaf','Bolt'];
@@ -227,17 +242,83 @@ function playRace(userId, bet, character) {
   if (RACE_CHARS.indexOf(character) === -1) throw new Error('bad_character');
   const { clientSeed, nonce } = debitAndNonce(userId, bet);
   const seed = randSeed(), seedHash = hash(seed);
-  const winner = RACE_CHARS[hmacInt(seed, clientSeed, nonce, 6)];
+  const order = RACE_CHARS.slice();
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = hmacInt(seed, clientSeed, nonce * 10 + i, i + 1);
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const winner = order[0];
   const win = winner === character, mult = win ? 5.5 : 0;
   const payout = win ? bet * mult : 0;
   if (payout) credit(userId, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'race', bet, 'points', payout, mult, JSON.stringify({ character, winner }), seed, seedHash, clientSeed, nonce, now());
-  return { winner, win, multiplier: mult, payout, serverSeed: seed, serverSeedHash: seedHash };
+    .run(userId, 'race', bet, 'points', payout, mult, JSON.stringify({ character, winner, order }), seed, seedHash, clientSeed, nonce, now());
+  return { winner, order, win, multiplier: mult, payout, serverSeed: seed, serverSeedHash: seedHash };
+}
+
+const minesSessions = new Map();
+function minesMult(mines, opened) {
+  if (opened === 0) return 1;
+  const safe = 25 - mines; let prob = 1;
+  for (let i = 0; i < opened; i++) prob *= (safe - i) / (25 - i);
+  return Math.floor((0.97 / prob) * 100) / 100;
+}
+function minesStart(userId, bet, minesCount) {
+  const m = Number(minesCount);
+  if (m < 3 || m > 24) throw new Error('bad_mines');
+  const { clientSeed, nonce } = debitAndNonce(userId, bet);
+  const seed = randSeed(), seedHash = hash(seed);
+  const positions = Array.from({ length: 25 }, (_, i) => i);
+  for (let i = 24; i > 0; i--) {
+    const j = hmacInt(seed, clientSeed, nonce * 100 + i, i + 1);
+    [positions[i], positions[j]] = [positions[j], positions[i]];
+  }
+  const mineSet = positions.slice(0, m);
+  const id = crypto.randomBytes(8).toString('hex');
+  minesSessions.set(id, { id, userId, bet, mines: m, mineSet, opened: [], seed, seedHash, clientSeed, nonce, active: true });
+  return { id, mines: m, bet };
+}
+function minesOpen(userId, id, cell) {
+  const s = minesSessions.get(id);
+  if (!s || s.userId !== userId || !s.active) throw new Error('session_not_found');
+  if (s.opened.indexOf(cell) !== -1) throw new Error('already_opened');
+  if (s.mineSet.indexOf(cell) !== -1) {
+    s.active = false;
+    db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(userId, 'mines', s.bet, 'points', 0, 0, JSON.stringify({ boom: true, cell, mines: s.mines }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
+    minesSessions.delete(id);
+    return { boom: true, cell, mineSet: s.mineSet, payout: 0 };
+  }
+  s.opened.push(cell);
+  const mult = minesMult(s.mines, s.opened.length);
+  const payout = s.bet * mult;
+  if (s.opened.length === 25 - s.mines) {
+    s.active = false;
+    credit(userId, payout);
+    db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(userId, 'mines', s.bet, 'points', payout, mult, JSON.stringify({ win: true, auto: true }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
+    minesSessions.delete(id);
+    return { safe: true, cell, multiplier: mult, payout, autoCashout: true };
+  }
+  return { safe: true, cell, multiplier: mult, nextPayout: payout };
+}
+function minesCashout(userId, id) {
+  const s = minesSessions.get(id);
+  if (!s || s.userId !== userId || !s.active) throw new Error('session_not_found');
+  if (!s.opened.length) throw new Error('nothing_opened');
+  s.active = false;
+  const mult = minesMult(s.mines, s.opened.length);
+  const payout = s.bet * mult;
+  credit(userId, payout);
+  db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(userId, 'mines', s.bet, 'points', payout, mult, JSON.stringify({ win: true }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
+  minesSessions.delete(id);
+  return { payout, multiplier: mult };
 }
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/api/public/cases', (_req, res) => {
   res.json({ cases: db.prepare('SELECT * FROM cases WHERE is_active = 1 ORDER BY price_points').all() });
@@ -267,8 +348,12 @@ app.post('/api/cases/:slug/open', (req, res) => {
 app.post('/api/games/dice', (req, res) => { try { res.json(playDice(req.user.id, +req.body.bet, +req.body.target)); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/games/plinko', (req, res) => { try { res.json(playPlinko(req.user.id, +req.body.bet, req.body.risk)); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/games/upgrade', (req, res) => { try { res.json(playUpgrade(req.user.id, +req.body.bet, +req.body.targetMult)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/crafts', (req, res) => { try { res.json(playCrafts(req.user.id, +req.body.bet, req.body.mode)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/crafts', (req, res) => { try { res.json(playCrafts(req.user.id, +req.body.bet, req.body.mode, +req.body.slot)); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/games/race', (req, res) => { try { res.json(playRace(req.user.id, +req.body.bet, req.body.character)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/mines/start', (req, res) => { try { res.json(minesStart(req.user.id, +req.body.bet, +req.body.mines)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/mines/open', (req, res) => { try { res.json(minesOpen(req.user.id, req.body.id, +req.body.cell)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/mines/cashout', (req, res) => { try { res.json(minesCashout(req.user.id, req.body.id)); } catch (e) { res.status(400).json({ error: e.message }); } });
+
 app.get('/api/inventory', (req, res) => {
   res.json({ items: db.prepare('SELECT * FROM inventory WHERE user_id = ? ORDER BY id DESC').all(req.user.id) });
 });
@@ -284,6 +369,20 @@ app.get('/api/leaderboard', (_req, res) => {
   res.json({ rows });
 });
 
+// ---- ADMIN ----
+app.get('/api/admin/cases', adminOnly, (_req, res) => {
+  const cases = db.prepare('SELECT * FROM cases ORDER BY price_points').all();
+  const items = db.prepare('SELECT * FROM case_items').all();
+  res.json({ cases, items });
+});
+app.post('/api/admin/case-image', adminOnly, (req, res) => {
+  const { type, id, image } = req.body;
+  if (type === 'case') db.prepare('UPDATE cases SET image = ? WHERE id = ?').run(image || '📦', id);
+  else if (type === 'item') db.prepare('UPDATE case_items SET image = ? WHERE id = ?').run(image || '📦', id);
+  res.json({ ok: true });
+});
+
+// ---- ROCKET ----
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
 let rocket = null, rocketHistory = [], rocketTimer = null;
@@ -306,7 +405,7 @@ function startRunning() {
     const elapsed = (Date.now() - rocket.startedAt) / 1000;
     const mult = Math.max(1, Math.exp(0.06 * elapsed));
     if (mult >= rocket.crashPoint) return crash();
-    io.emit('rocket:tick', { multiplier: Math.floor(mult * 100) / 100 });
+    io.emit('rocket:tick', { multiplier: Math.floor(mult * 100) / 100, elapsed });
     for (const p of rocket.players.values()) {
       if (!p.cashedAt && p.autoCashout && mult >= p.autoCashout) doCashout(p, p.autoCashout);
     }
@@ -340,8 +439,8 @@ io.on('connection', (socket) => {
     const amt = Number(data && data.amount);
     if (!amt || amt < 1) return socket.emit('rocket:error', 'bad_amount');
     try { debitAndNonce(user.id, amt); } catch (e) { return socket.emit('rocket:error', e.message); }
-    rocket.players.set(user.id, { userId: user.id, bet: amt, cashedAt: null, autoCashout: data.autoCashout || null });
-    io.emit('rocket:player-joined', { userId: user.id, amount: amt });
+    rocket.players.set(user.id, { userId: user.id, username: user.username || 'Игрок ' + user.id, bet: amt, cashedAt: null, autoCashout: data.autoCashout || null });
+    io.emit('rocket:player-joined', { userId: user.id, username: user.username || 'Игрок ' + user.id, amount: amt });
   });
   socket.on('rocket:cashout', () => {
     if (!rocket || rocket.phase !== 'running') return;
@@ -352,7 +451,7 @@ io.on('connection', (socket) => {
   });
 });
 
-app.get('/', (_req, res) => {
+app.get('*', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
@@ -371,6 +470,6 @@ if (BOT_TOKEN) {
 
 startWaiting();
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('Tolly Gift running on http://localhost:' + PORT);
+  console.log('Tolly Gift running on port ' + PORT);
   console.log(DEV_USER ? 'Dev mode — user ' + DEV_USER : 'Telegram mode');
 });
