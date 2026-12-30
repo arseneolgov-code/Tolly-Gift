@@ -6,6 +6,8 @@
 <title>Tolly Gift</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<link rel="stylesheet" href="/css/effects.css" />
 <style>
 :root{--bg:#0b1417;--panel:#13232a;--border:rgba(255,255,255,.09);--text:#e9f3f5;--muted:#8ba3ab;--orange:#ff7a00;--gold:#ffb800;--teal:#22d3ee;--green:#10b981;--red:#ef4444;--purple:#a855f7}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -24,159 +26,63 @@ body:before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;back
 .nav-links a.active{color:#fff;background:linear-gradient(180deg,rgba(255,122,0,.3),rgba(255,122,0,.12));border-bottom:2px solid var(--orange);box-shadow:0 0 16px rgba(255,122,0,.25)}
 .top-right{display:flex;align-items:center;gap:6px;margin-left:auto}
 .bal-pill{display:flex;align-items:center;gap:6px;background:linear-gradient(135deg,rgba(255,184,0,.18),rgba(255,122,0,.12));border:1px solid rgba(255,184,0,.45);padding:6px 11px;border-radius:999px;font-weight:800;font-size:13px;color:#ffe082;white-space:nowrap;cursor:pointer}
-.bal-pill .sub{color:#9ca3c4;font-weight:600;font-size:11px}
 .icon-btn{width:34px;height:34px;border-radius:10px;border:1px solid var(--border);background:rgba(255,255,255,.05);color:#fff;font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center}
 .layout{display:flex;gap:16px;max-width:1480px;margin:0 auto;padding:16px 14px;align-items:flex-start}
-.sidebar{width:240px;flex:0 0 240px;background:linear-gradient(180deg,rgba(19,35,42,.92),rgba(12,23,27,.92));border:1px solid var(--border);border-radius:14px;padding:12px;position:sticky;top:78px;max-height:calc(100vh - 96px);overflow-y:auto;scrollbar-width:thin}
+.sidebar{width:240px;flex:0 0 240px;background:linear-gradient(180deg,rgba(19,35,42,.92),rgba(12,23,27,.92));border:1px solid var(--border);border-radius:14px;padding:12px;position:sticky;top:78px;max-height:calc(100vh - 96px);overflow-y:auto}
 .side-banner{border-radius:12px;padding:12px;margin-bottom:12px;background:linear-gradient(135deg,#b91c1c,#450a0a);border:1px solid rgba(255,255,255,.14)}
 .side-banner b{display:block;font-size:15px;color:#fff}
 .side-banner small{color:#fecaca;font-size:11px;font-weight:600}
-.online-box{display:flex;align-items:center;justify-content:space-between;background:rgba(255,255,255,.04);border:1px solid var(--border);border-radius:10px;padding:9px 11px;margin-bottom:12px;font-size:13px}
-.online-dot{width:8px;height:8px;border-radius:50%;background:#22c55e;display:inline-block;margin-right:6px;box-shadow:0 0 10px #22c55e}
-.online-num{font-weight:800;color:var(--teal);font-size:14px}
 .side-title{font-size:11px;text-transform:uppercase;letter-spacing:.8px;color:var(--muted);margin:0 0 8px;font-weight:800}
 .drop-card{display:flex;align-items:center;gap:9px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.07);border-radius:10px;padding:8px;margin-bottom:7px;border-left:3px solid var(--muted)}
 .drop-card.rare{border-left-color:#38bdf8}.drop-card.epic{border-left-color:#a855f7}
 .drop-card.legendary{border-left-color:#f59e0b}.drop-card.mythic{border-left-color:#ec4899}
-.drop-pic{width:38px;height:38px;border-radius:8px;background:#0c181c;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0;overflow:hidden}
-.drop-pic img{width:100%;height:100%;object-fit:cover}
-.drop-info{min-width:0}
 .drop-info b{display:block;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.drop-info small{color:var(--gold);font-size:11px;font-weight:700}
 .main{flex:1;min-width:0}
-.mobile-live{display:none;gap:8px;overflow-x:auto;padding-bottom:8px;margin-bottom:10px;scrollbar-width:none}
-.mobile-live::-webkit-scrollbar{display:none}
 .section-head{display:flex;align-items:center;justify-content:space-between;margin:4px 0 14px}
 .section-head h2{margin:0;font-size:20px;font-weight:900;text-transform:uppercase;letter-spacing:.7px;display:flex;align-items:center;gap:10px}
 .section-head h2:before{content:"";width:4px;height:22px;border-radius:4px;background:linear-gradient(180deg,var(--orange),var(--gold));box-shadow:0 0 12px var(--orange)}
-.badge-count{font-size:12px;color:var(--muted);background:rgba(255,255,255,.06);padding:4px 9px;border-radius:999px;border:1px solid var(--border)}
 .cases-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
 @media(max-width:1250px){.cases-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:900px){.sidebar{display:none}.mobile-live{display:flex}.cases-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.nav-links a{padding:8px 10px;font-size:12px}}
+@media(max-width:900px){.sidebar{display:none}.cases-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .case-card{position:relative;background:linear-gradient(180deg,#182b33 0%,#111f25 100%);border:1px solid rgba(255,255,255,.11);border-radius:14px;overflow:hidden;cursor:pointer;transition:transform .18s ease,box-shadow .18s ease,border-color .18s;display:flex;flex-direction:column}
 .case-card:hover{transform:translateY(-4px);border-color:rgba(255,122,0,.55);box-shadow:0 12px 30px rgba(0,0,0,.55),0 0 24px rgba(255,122,0,.2)}
-.case-tag{position:absolute;top:8px;left:8px;z-index:3;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font-size:9px;font-weight:900;letter-spacing:.6px;padding:3px 7px;border-radius:4px;text-transform:uppercase;box-shadow:0 2px 8px rgba(239,68,68,.5)}
-.case-timer{position:absolute;top:8px;right:8px;z-index:3;background:rgba(8,16,20,.8);border:1px solid rgba(255,255,255,.14);color:#cfe3e8;font-size:10px;font-weight:700;padding:3px 7px;border-radius:5px}
 .case-stage{position:relative;height:175px;background:radial-gradient(circle at 50% 42%, rgba(34,211,238,.12), transparent 62%),linear-gradient(180deg,#102127,#0b171c);display:flex;align-items:center;justify-content:center;overflow:hidden}
-.case-stage:after{content:"";position:absolute;bottom:0;left:0;right:0;height:42px;background:linear-gradient(180deg,transparent,rgba(5,10,12,.65))}
-.case-stage canvas{width:240px;height:170px;display:block;filter:drop-shadow(0 14px 16px rgba(0,0,0,.65));animation:floatCase 3.6s ease-in-out infinite}
-@keyframes floatCase{0%,100%{transform:translateY(2px) scale(1)}50%{transform:translateY(-6px) scale(1.03)}}
+.case-stage canvas{width:100%;height:100%;display:block}
 .case-body{padding:11px 12px 13px}
 .case-name{font-weight:800;font-size:14px;color:#fff;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.case-sub{font-size:11px;color:var(--muted);margin-bottom:9px}
 .case-buy-btn{width:100%;border:0;border-radius:10px;cursor:pointer;padding:9px 12px;font-weight:900;font-size:13px;color:#1a0d00;background:linear-gradient(135deg,#ffb800,#ff7a00);box-shadow:0 5px 16px rgba(255,122,0,.35);display:flex;align-items:center;justify-content:center;gap:6px;transition:.15s;margin-top:6px}
-.case-buy-btn:hover{filter:brightness(1.08)}
-.case-buy-btn:active{transform:scale(.97)}
-.case-buy-btn.stars{background:linear-gradient(135deg,#facc15,#f59e0b);color:#1a0d00}
+.case-buy-btn.stars{background:linear-gradient(135deg,#facc15,#f59e0b)}
 .modal-bg{position:fixed;inset:0;z-index:200;background:rgba(4,10,12,.82);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:14px}
 .modal-box{width:100%;max-width:720px;max-height:92vh;overflow:auto;background:linear-gradient(180deg,#152a33,#0e1c22);border:1px solid rgba(255,255,255,.15);border-radius:18px;padding:16px;position:relative;box-shadow:0 20px 60px rgba(0,0,0,.75)}
 .modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
 .modal-head h3{margin:0;font-size:18px;font-weight:900}
 .close-x{background:rgba(255,255,255,.08);border:1px solid var(--border);color:#fff;border-radius:9px;width:34px;height:34px;font-size:16px;cursor:pointer}
-.open-stage{height:240px;border-radius:14px;position:relative;overflow:hidden;background:radial-gradient(circle at 50% 55%, rgba(255,122,0,.18), rgba(8,16,20,.9) 72%);border:1px solid rgba(255,255,255,.1);display:flex;align-items:center;justify-content:center}
-.open-stage canvas{width:340px;height:230px;cursor:grab;display:block}
 .reel-wrap{position:relative;margin-top:14px;height:128px;border-radius:12px;overflow:hidden;background:linear-gradient(180deg,#0c181d,#081114);border:1px solid rgba(255,255,255,.1);box-shadow:inset 0 0 34px rgba(0,0,0,.8)}
 .reel-track{display:flex;height:100%;will-change:transform}
 .reel-card{width:118px;min-width:118px;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;border-right:1px solid rgba(255,255,255,.06);padding:6px;background:rgba(255,255,255,.02)}
 .reel-card .r-pic{width:72px;height:72px;border-radius:12px;background:#102127;border:2px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;font-size:30px;overflow:hidden}
 .reel-card .r-pic img{width:100%;height:100%;object-fit:cover}
-.reel-card.rare .r-pic{border-color:#38bdf8;box-shadow:0 0 14px rgba(56,189,248,.45)}
-.reel-card.epic .r-pic{border-color:#a855f7;box-shadow:0 0 18px rgba(168,85,247,.65)}
-.reel-card.legendary .r-pic{border-color:#f59e0b;box-shadow:0 0 22px rgba(245,158,11,.8)}
-.reel-card.mythic .r-pic{border-color:#ec4899;box-shadow:0 0 26px rgba(236,72,153,.95)}
+.reel-card.rare .r-pic{border-color:#38bdf8}
+.reel-card.epic .r-pic{border-color:#a855f7}
+.reel-card.legendary .r-pic{border-color:#f59e0b}
+.reel-card.mythic .r-pic{border-color:#ec4899}
 .reel-card small{margin-top:5px;font-size:10px;color:var(--muted);text-align:center}
 .reel-pointer{position:absolute;top:0;bottom:0;left:50%;width:3px;z-index:5;background:linear-gradient(180deg,transparent,var(--orange),transparent);box-shadow:0 0 16px var(--orange);transform:translateX(-1.5px)}
-.reel-pointer:before,.reel-pointer:after{content:"";position:absolute;left:50%;transform:translateX(-50%);border-left:7px solid transparent;border-right:7px solid transparent}
-.reel-pointer:before{top:0;border-top:10px solid var(--gold)}
-.reel-pointer:after{bottom:0;border-bottom:10px solid var(--gold)}
-.open-actions{display:flex;gap:10px;margin-top:14px;justify-content:center}
+.panel{background:linear-gradient(180deg,#152830,#0e1c22);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:14px}
 .btn-orange{border:0;border-radius:11px;padding:11px 20px;font-weight:900;font-size:14px;cursor:pointer;color:#1a0d00;background:linear-gradient(135deg,#ffb800,#ff7a00);box-shadow:0 6px 22px rgba(255,122,0,.4)}
-.btn-orange:disabled{opacity:.5;cursor:not-allowed}
 .btn-ghost{border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#fff;border-radius:11px;padding:9px 16px;font-weight:800;cursor:pointer}
-.result-banner{margin-top:12px;padding:14px;border-radius:12px;text-align:center;background:linear-gradient(135deg,rgba(255,184,0,.18),rgba(255,122,0,.12));border:1px solid rgba(255,184,0,.45);animation:popIn .3s ease}
-@keyframes popIn{from{transform:scale(.85);opacity:0}to{transform:scale(1);opacity:1}}
-.upgrade-grid{display:grid;grid-template-columns:1fr 320px 1fr;gap:14px;align-items:start}
-@media(max-width:960px){.upgrade-grid{grid-template-columns:1fr}}
-.up-panel,.up-center,.panel{background:linear-gradient(180deg,#152830,#0e1c22);border:1px solid var(--border);border-radius:14px;padding:14px}
-.panel{margin-bottom:14px}
-.up-panel h4{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.6px;color:#cfe3e8}
-.up-center{display:flex;flex-direction:column;align-items:center;gap:12px;padding:18px 14px;position:relative}
-.up-wheel-outer{width:230px;height:230px;border-radius:50%;position:relative;background:repeating-conic-gradient(from 0deg,rgba(255,255,255,.14) 0deg 2deg,transparent 2deg 10deg);padding:10px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 40px rgba(0,0,0,.7)}
-.up-wheel{width:100%;height:100%;border-radius:50%;position:relative;transition:transform 4.2s cubic-bezier(.12,.82,.16,1);background:conic-gradient(#ff7a00 0deg,#ffb800 0deg,#22343c 0deg 360deg);box-shadow:inset 0 0 24px rgba(0,0,0,.8)}
-.up-wheel-inner{position:absolute;inset:32px;border-radius:50%;background:radial-gradient(circle at 40% 35%,#243c46,#0b161b 75%);border:2px solid rgba(255,255,255,.15);display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 0 22px rgba(0,0,0,.7)}
-.up-wheel-inner .logo-fox{font-size:44px;filter:drop-shadow(0 0 12px rgba(255,122,0,.7))}
-.up-wheel-inner span{font-size:11px;font-weight:900;color:var(--orange);letter-spacing:1px}
-.up-pointer{width:0;height:0;border-left:12px solid transparent;border-right:12px solid transparent;border-bottom:18px solid var(--orange);filter:drop-shadow(0 0 10px var(--orange));margin-top:-12px;z-index:5}
-.mult-presets{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:10px}
-.mult-presets button{padding:7px 4px;font-size:12px;font-weight:800;border-radius:8px;cursor:pointer;background:rgba(255,255,255,.06);border:1px solid var(--border);color:#d7e6ea}
-.mult-presets button.active{background:linear-gradient(135deg,#ffb800,#ff7a00);color:#1a0d00;border-color:transparent}
-.up-input-row{display:flex;gap:8px;align-items:center;margin-bottom:10px}
-.up-input-row input{flex:1;background:#0b161b;border:1px solid rgba(255,255,255,.16);color:#fff;border-radius:9px;padding:9px 11px;font-weight:800;font-size:15px}
-.up-stat{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin:4px 0}
-.up-stat b{color:#fff}
-.inv-strip{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px;margin-top:10px}
-.inv-mini{background:#0f2027;border:1px solid var(--border);border-radius:10px;padding:7px;text-align:center;cursor:pointer;transition:.15s}
-.inv-mini:hover{border-color:var(--orange)}
-.inv-mini .m-pic{height:52px;border-radius:8px;background:#0a1418;display:flex;align-items:center;justify-content:center;font-size:24px;overflow:hidden;margin-bottom:4px}
-.inv-mini .m-pic img{width:100%;height:100%;object-fit:cover}
-.inv-mini b{display:block;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.inv-mini small{color:var(--gold);font-size:10px;font-weight:800}
-.rocket-stage{position:relative;height:250px;border-radius:14px;overflow:hidden;background:radial-gradient(circle at 50% 110%,#203c48 0%,#091216 75%);border:1px solid var(--border);margin-bottom:12px}
-#rocketCanvas{width:100%;height:100%;display:block}
-.rocket-big{position:absolute;top:12px;left:0;right:0;text-align:center;font-size:48px;font-weight:900;color:#fff;text-shadow:0 0 24px var(--orange);pointer-events:none}
-.rocket-big.crashed{color:var(--red);text-shadow:0 0 24px var(--red)}
-.hist-row{display:flex;gap:6px;overflow-x:auto;margin-bottom:10px;scrollbar-width:none}
-.hist-row span{background:rgba(255,255,255,.06);border:1px solid var(--border);padding:4px 9px;border-radius:7px;font-size:12px;font-weight:700;white-space:nowrap}
-.hist-row span.hot{background:rgba(255,122,0,.22);border-color:var(--orange);color:#ffb800}
-.game-tabs{display:flex;gap:6px;overflow-x:auto;margin-bottom:12px;padding-bottom:4px}
-.game-tabs button{border:1px solid var(--border);background:rgba(255,255,255,.05);color:#cfe3e8;padding:8px 14px;border-radius:9px;font-weight:800;font-size:13px;cursor:pointer;white-space:nowrap}
-.game-tabs button.active{background:linear-gradient(135deg,#ffb800,#ff7a00);color:#1a0d00;border-color:transparent}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
 .row input,.row select{background:#0b161b;border:1px solid rgba(255,255,255,.16);color:#fff;border-radius:9px;padding:9px 11px;font-size:14px}
-.mines-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;max-width:360px;margin:12px auto}
-.mine-cell{aspect-ratio:1;border-radius:11px;background:linear-gradient(145deg,#1b333d,#0f1d23);border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;font-size:22px;cursor:pointer}
-.mine-cell.opened{background:linear-gradient(135deg,#065f46,#10b981);border-color:#34d399}
-.mine-cell.boom{background:linear-gradient(135deg,#7f1d1d,#ef4444);border-color:#f87171}
-.plinko-board{position:relative;height:240px;border-radius:14px;background:#0b161b;border:1px solid var(--border);overflow:hidden;margin:10px 0}
-.peg{position:absolute;width:6px;height:6px;border-radius:50%;background:#ffb800;box-shadow:0 0 8px #ff7a00;transform:translate(-50%,-50%)}
-.ball{position:absolute;width:16px;height:16px;border-radius:50%;background:radial-gradient(circle at 35% 35%,#fff,#ff7a00);box-shadow:0 0 14px #ff7a00;transform:translate(-50%,-50%);z-index:5}
-.plinko-slots{position:absolute;bottom:6px;left:6px;right:6px;display:flex;gap:3px}
-.plinko-slot{flex:1;text-align:center;font-size:10px;font-weight:800;padding:5px 0;border-radius:6px;background:rgba(255,122,0,.22);border:1px solid rgba(255,184,0,.3);color:#ffe082}
-.dice-bar{position:relative;height:36px;border-radius:10px;background:#0b161b;border:1px solid var(--border);overflow:hidden;margin:10px 0}
-.dice-zone{position:absolute;left:0;top:0;bottom:0;background:linear-gradient(90deg,rgba(16,185,129,.55),rgba(16,185,129,.15))}
-.dice-needle{position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 10px #fff;transition:left .5s ease}
-.crafts-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;max-width:320px;margin:12px 0}
-.craft-slot{aspect-ratio:1;border-radius:13px;background:#102127;border:2px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:28px;cursor:pointer}
-.craft-slot.selected{border-color:var(--teal);box-shadow:0 0 18px rgba(34,211,238,.5)}
-.craft-slot.win{border-color:#10b981;background:#065f46}
-.craft-slot.lose{border-color:#ef4444;opacity:.5}
-.race-track{display:flex;align-items:center;gap:10px;background:#102127;border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:7px}
-.race-lane{flex:1;height:10px;border-radius:99px;background:#071014;position:relative}
-.race-runner{position:absolute;top:-8px;font-size:20px;transition:left 1.7s cubic-bezier(.2,.8,.3,1)}
-.inv-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
-.inv-card{background:linear-gradient(180deg,#162a32,#0f1d23);border:1px solid var(--border);border-radius:13px;padding:10px;text-align:center}
-.inv-card .pic{height:90px;border-radius:10px;background:#0b161b;display:flex;align-items:center;justify-content:center;font-size:38px;overflow:hidden;margin-bottom:8px}
-.inv-card .pic img{width:100%;height:100%;object-fit:cover}
-.inv-card.rare{border-color:#38bdf8}
-.inv-card.epic{border-color:#a855f7;box-shadow:0 0 14px rgba(168,85,247,.25)}
-.inv-card.legendary{border-color:#f59e0b;box-shadow:0 0 16px rgba(245,158,11,.3)}
-.inv-card.mythic{border-color:#ec4899;box-shadow:0 0 18px rgba(236,72,153,.4)}
-.bottom-nav{position:fixed;bottom:0;left:0;right:0;z-index:60;display:none;justify-content:space-around;align-items:center;background:rgba(11,22,26,.96);backdrop-filter:blur(14px);border-top:1px solid var(--border);padding:8px 4px}
-.bottom-nav a{font-size:21px;text-decoration:none;opacity:.5;padding:5px 12px;border-radius:10px;cursor:pointer}
-.bottom-nav a.active{opacity:1;background:rgba(255,122,0,.18);box-shadow:0 0 14px rgba(255,122,0,.3)}
-@media(max-width:900px){.bottom-nav{display:flex}}
 .win{color:#34d399;font-weight:800;margin-top:6px}
 .lose{color:#f87171;font-weight:800;margin-top:6px}
-.fair{color:var(--muted);font-size:11px;word-break:break-all;margin-top:6px}
-#confetti{position:fixed;inset:0;pointer-events:none;z-index:300}
 .admin-tabs{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
 .admin-tabs button{padding:7px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(255,255,255,.05);color:#fff;font-weight:700;cursor:pointer;font-size:12px}
 .admin-tabs button.active{background:linear-gradient(135deg,#ffb800,#ff7a00);color:#1a0d00;border-color:transparent}
 .admin-row{display:flex;gap:6px;align-items:center;background:#0f2027;padding:7px;border-radius:9px;margin-bottom:6px;flex-wrap:wrap}
 .admin-row input,.admin-row select{flex:1;min-width:70px;background:#081216;border:1px solid var(--border);color:#fff;padding:6px 8px;border-radius:7px;font-size:12px}
 .admin-row button{padding:6px 10px;font-size:12px;border-radius:8px;border:0;cursor:pointer;background:linear-gradient(135deg,#ffb800,#ff7a00);color:#1a0d00;font-weight:800}
-.admin-row button.sec{background:rgba(255,255,255,.08);color:#fff;border:1px solid var(--border)}
 .small{font-size:11px;color:var(--muted)}
+.hidden{display:none!important}
 </style>
 </head>
 <body>
@@ -200,395 +106,590 @@ body:before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;back
       <button class="icon-btn" id="adminBtn">⚙️</button>
     </div>
   </header>
+
   <div class="layout">
     <aside class="sidebar">
-      <div class="side-banner"><b>NEW YEAR SPECIAL</b><small>3D кейсы · Tolly Gift</small></div>
-      <div class="online-box"><span><span class="online-dot"></span>ONLINE</span><span class="online-num" id="onlineNum">2 348</span></div>
-      <div class="side-title">Live Drops</div>
-      <div id="sideDrops"></div>
+      <div class="side-banner"><b>NEW YEAR SPECIAL</b><small>3D кейсы · реальные Stars ⭐</small></div>
+      <p class="side-title">Live дропы</p>
+      <div id="liveDrops"></div>
     </aside>
+
     <main class="main">
-      <div class="mobile-live" id="mobileLive"></div>
-      <div id="view"></div>
+      <div id="viewCases">
+        <div class="section-head"><h2>Кейсы</h2></div>
+        <div class="cases-grid" id="casesGrid"></div>
+      </div>
+
+      <div id="viewUpgrade" class="hidden">
+        <div class="section-head"><h2>Апгрейд</h2></div>
+        <div class="panel">
+          <div class="row">
+            <select id="upCurrency"><option value="points">🪙 Points</option><option value="stars">⭐ Stars</option></select>
+            <input id="upBet" type="number" value="10" min="1" placeholder="Ставка" />
+            <input id="upMult" type="number" value="2" step="0.1" min="1.1" max="100" placeholder="Множитель" />
+            <button class="btn-orange" id="upPlay">Играть</button>
+          </div>
+          <div id="upResult"></div>
+        </div>
+      </div>
+
+      <div id="viewRocket" class="hidden">
+        <div class="section-head"><h2>Rocket</h2></div>
+        <div class="panel">
+          <div class="hist-row" id="rocketHistory"></div>
+          <div class="rocket-big" id="rocketMult">1.00x</div>
+          <div class="row">
+            <select id="rkCurrency"><option value="points">🪙 Points</option><option value="stars">⭐ Stars</option></select>
+            <input id="rkBet" type="number" value="10" min="1" placeholder="Ставка" />
+            <input id="rkAuto" type="number" step="0.1" placeholder="Авто-вывод (x)" />
+            <button class="btn-orange" id="rkBetBtn">Ставка</button>
+            <button class="btn-ghost" id="rkCashBtn">Забрать</button>
+          </div>
+          <div id="rkStatus" class="small"></div>
+        </div>
+      </div>
+
+      <div id="viewPlay" class="hidden">
+        <div class="section-head"><h2>Мини-игры</h2></div>
+        <div class="panel">
+          <div class="game-tabs" id="gameTabs">
+            <button data-game="dice" class="active">Dice</button>
+            <button data-game="plinko">Plinko</button>
+            <button data-game="mines">Mines</button>
+            <button data-game="crafts">Crafts</button>
+            <button data-game="race">Race</button>
+          </div>
+          <div class="row">
+            <select id="gmCurrency"><option value="points">🪙 Points</option><option value="stars">⭐ Stars</option></select>
+            <input id="gmBet" type="number" value="10" min="1" />
+            <span id="gmParams"></span>
+            <button class="btn-orange" id="gmPlay">Играть</button>
+          </div>
+          <div id="gmResult"></div>
+        </div>
+      </div>
+
+      <div id="viewBackpack" class="hidden">
+        <div class="section-head"><h2>Инвентарь</h2></div>
+        <div class="panel" id="invList"></div>
+      </div>
+
+      <div id="viewLeaderboard" class="hidden">
+        <div class="section-head"><h2>Топ игроков</h2></div>
+        <div class="panel" id="lbList"></div>
+      </div>
     </main>
   </div>
-  <nav class="bottom-nav" id="bottomNav">
-    <a data-nav="/" class="active">🏠</a>
-    <a data-nav="/upgrade">⚡</a>
-    <a data-nav="/rocket">🚀</a>
-    <a data-nav="/play">🎮</a>
-    <a data-nav="/backpack">🎒</a>
-  </nav>
 </div>
-<div id="modalRoot"></div>
-<script>
-var tg = window.Telegram && window.Telegram.WebApp;
-if (tg) { tg.ready(); tg.expand(); tg.setHeaderColor('#0b1417'); tg.setBackgroundColor('#0b1417'); }
-var initData = tg ? tg.initData : '';
-var COIN = '🪙';
-var STAR = '⭐';
 
-async function api(path, opts) {
-  opts = opts || {};
-  var res = await fetch('/api' + path, {
-    method: opts.method || 'GET',
-    headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': initData },
-    body: opts.body
-  });
-  var data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'error');
+<div id="modalRoot"></div>
+
+<script>
+const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+if (tg) { tg.ready(); tg.expand(); }
+
+const state = { me: null, cases: [], currentView: '/' };
+
+function initDataHeader() {
+  return tg && tg.initData ? tg.initData : '';
+}
+
+async function api(path, method, body) {
+  const opts = {
+    method: method || 'GET',
+    headers: { 'Content-Type': 'application/json', 'x-telegram-init-data': initDataHeader() }
+  };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
   return data;
 }
-function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
 
-// confetti
-var confCanvas = document.getElementById('confetti');
-var confCtx = confCanvas.getContext('2d');
-var confParts = [], confRunning = false;
-function resizeConf(){ confCanvas.width = innerWidth; confCanvas.height = innerHeight; }
-resizeConf(); addEventListener('resize', resizeConf);
-function confettiBurst(n){ n = n || 75; for(var i=0;i<n;i++){ confParts.push({ x:innerWidth/2, y:innerHeight*0.35, vx:(Math.random()-0.5)*15, vy:-Math.random()*13-3, color:['#ff7a00','#ffb800','#22d3ee','#10b981','#ef4444','#fff'][Math.floor(Math.random()*6)], size:Math.random()*7+4, rot:Math.random()*360, vr:(Math.random()-0.5)*22, life:95 }); } if(!confRunning){ confRunning=true; requestAnimationFrame(confLoop); } }
-function confLoop(){ confCtx.clearRect(0,0,confCanvas.width,confCanvas.height); confParts=confParts.filter(function(p){return p.life>0;}); for(var i=0;i<confParts.length;i++){ var p=confParts[i]; p.x+=p.vx; p.y+=p.vy; p.vy+=0.36; p.rot+=p.vr; p.life--; confCtx.save(); confCtx.translate(p.x,p.y); confCtx.rotate(p.rot*Math.PI/180); confCtx.fillStyle=p.color; confCtx.fillRect(-p.size/2,-p.size/2,p.size,p.size*1.4); confCtx.restore(); } if(confParts.length) requestAnimationFrame(confLoop); else confRunning=false; }
-
-// 3D chest on canvas
-var CHEST_THEMES = { winter:{body:'#1d4e6b',lid:'#2b6f94',trim:'#cbe9ff',glow:'#38bdf8',accent:'#e0f2fe'}, hell:{body:'#3a0c0c',lid:'#5c1414',trim:'#ff6b35',glow:'#ff4d00',accent:'#ffb703'}, heaven:{body:'#2b345e',lid:'#3d4a80',trim:'#ffd166',glow:'#fde68a',accent:'#fff'}, space:{body:'#1b1438',lid:'#2d2160',trim:'#8b5cf6',glow:'#a855f7',accent:'#22d3ee'}, black:{body:'#101317',lid:'#1b2026',trim:'#8a94a6',glow:'#94a3b8',accent:'#e2e8f0'}, onyx:{body:'#090b0e',lid:'#12161c',trim:'#d4af37',glow:'#ffb800',accent:'#ffe082'}, money:{body:'#0e3b24',lid:'#155e37',trim:'#4ade80',glow:'#22c55e',accent:'#bbf7d0'}, pepe:{body:'#165322',lid:'#227a33',trim:'#86efac',glow:'#4ade80',accent:'#dcfce7'}, vip:{body:'#3b1d5e',lid:'#562c85',trim:'#ffd700',glow:'#ffb800',accent:'#fff'}, elite:{body:'#4a1424',lid:'#6b1e35',trim:'#ffb800',glow:'#ff7a00',accent:'#fff'}, epic:{body:'#2a1e5c',lid:'#3d2d82',trim:'#c084fc',glow:'#a855f7',accent:'#f3e8ff'}, default:{body:'#1a3c46',lid:'#265864',trim:'#ff9e2c',glow:'#ff7a00',accent:'#ffe8cc'} };
-function getTheme(slug){ if(CHEST_THEMES[slug]) return CHEST_THEMES[slug]; var palette=[CHEST_THEMES.default,CHEST_THEMES.space,CHEST_THEMES.hell,CHEST_THEMES.heaven,CHEST_THEMES.money,CHEST_THEMES.vip]; var h=0; for(var i=0;i<String(slug).length;i++) h=(h*31+String(slug).charCodeAt(i))>>>0; return palette[h%palette.length]; }
-function hexToRgba(hex,a){ var h=hex.replace('#',''); if(h.length===3) h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2]; return 'rgba('+parseInt(h.slice(0,2),16)+','+parseInt(h.slice(2,4),16)+','+parseInt(h.slice(4,6),16)+','+a+')'; }
-function lighten(hex,amt){ var h=hex.replace('#',''); if(h.length===3) h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2]; return 'rgb('+Math.min(255,parseInt(h.slice(0,2),16)+amt)+','+Math.min(255,parseInt(h.slice(2,4),16)+amt)+','+Math.min(255,parseInt(h.slice(4,6),16)+amt)+')'; }
-function darken(hex,amt){ var h=hex.replace('#',''); if(h.length===3) h=h[0]+h[0]+h[1]+h[1]+h[2]+h[2]; return 'rgb('+Math.max(0,parseInt(h.slice(0,2),16)-amt)+','+Math.max(0,parseInt(h.slice(2,4),16)-amt)+','+Math.max(0,parseInt(h.slice(4,6),16)-amt)+')'; }
-function drawPoly(ctx, pts, fill, stroke, lw){ ctx.beginPath(); ctx.moveTo(pts[0][0],pts[0][1]); for(var i=1;i<pts.length;i++) ctx.lineTo(pts[i][0],pts[i][1]); ctx.closePath(); if(fill){ ctx.fillStyle=fill; ctx.fill(); } if(stroke){ ctx.strokeStyle=stroke; ctx.lineWidth=lw||1.5; ctx.stroke(); } }
-function draw3DChest(canvas, slug, name, emoji, openProgress, yaw){
-  var dpr=window.devicePixelRatio||1; var w=canvas.clientWidth||240,h=canvas.clientHeight||170;
-  if(canvas.width!==Math.round(w*dpr)){ canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr); }
-  var ctx=canvas.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h);
-  var t=getTheme(slug); var cx=w*0.5, cy=h*0.56; var scale=Math.min(w,h)*0.27; var pitch=0.28; var curYaw=(yaw!=null?yaw:-0.52);
-  function proj(x,y,z){ var cyw=Math.cos(curYaw), syw=Math.sin(curYaw); var x1=x*cyw+z*syw; var z1=-x*syw+z*cyw; var cp=Math.cos(pitch), sp=Math.sin(pitch); var y1=y*cp-z1*sp; var z2=y*sp+z1*cp; var f=4.6/(4.6+z2); return [cx+x1*scale*f, cy-y1*scale*f]; }
-  var bg=ctx.createRadialGradient(cx,cy-10,5,cx,cy,w*0.55); bg.addColorStop(0,hexToRgba(t.glow,0.28)); bg.addColorStop(0.5,hexToRgba(t.glow,0.08)); bg.addColorStop(1,'rgba(0,0,0,0)'); ctx.fillStyle=bg; ctx.fillRect(0,0,w,h);
-  ctx.save(); ctx.fillStyle='rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.ellipse(cx,cy+scale*0.72,scale*1.25,scale*0.32,0,0,Math.PI*2); ctx.fill(); ctx.restore();
-  if(openProgress>0.01){ ctx.save(); var beam=ctx.createLinearGradient(cx,cy-scale*0.2,cx,cy-scale*1.9); beam.addColorStop(0,hexToRgba(t.glow,0.55*openProgress)); beam.addColorStop(1,hexToRgba(t.glow,0)); ctx.fillStyle=beam; ctx.beginPath(); ctx.moveTo(cx-scale*0.55,cy-scale*0.2); ctx.lineTo(cx+scale*0.55,cy-scale*0.2); ctx.lineTo(cx+scale*1.15,cy-scale*1.9); ctx.lineTo(cx-scale*1.15,cy-scale*1.9); ctx.closePath(); ctx.fill(); ctx.restore(); }
-  var X=1.08,Y=0.52,Z=0.68;
-  var b000=proj(-X,-Y,-Z),b100=proj(X,-Y,-Z),b110=proj(X,Y,-Z),b010=proj(-X,Y,-Z);
-  var b001=proj(-X,-Y,Z),b101=proj(X,-Y,Z),b111=proj(X,Y,Z),b011=proj(-X,Y,Z);
-  if(curYaw<0) drawPoly(ctx,[b100,b101,b111,b110],darken(t.body,15),darken(t.trim,-20),1.5); else drawPoly(ctx,[b000,b001,b011,b010],darken(t.body,15),darken(t.trim,-20),1.5);
-  drawPoly(ctx,[b010,b110,b111,b011],lighten(t.lid,10),t.trim,1.5);
-  var frontGrad=ctx.createLinearGradient(b001[0],b011[0],b101[0],b111[0]); frontGrad.addColorStop(0,lighten(t.body,12)); frontGrad.addColorStop(1,darken(t.body,25)); drawPoly(ctx,[b001,b101,b111,b011],frontGrad,t.trim,2);
-  var strapX=[-0.68,0.68]; for(var si=0;si<2;si++){ var sx=strapX[si]; drawPoly(ctx,[proj(sx-0.09,-Y,Z),proj(sx+0.09,-Y,Z),proj(sx+0.09,Y,Z),proj(sx-0.09,Y,Z)],'rgba(0,0,0,0.35)',hexToRgba(t.trim,0.55),1); }
-  var rivets=[[-0.92,-0.35],[-0.92,0.35],[0.92,-0.35],[0.92,0.35]]; for(var ri=0;ri<rivets.length;ri++){ var rp=proj(rivets[ri][0],rivets[ri][1],Z+0.01); ctx.beginPath(); ctx.arc(rp[0],rp[1],2.6,0,Math.PI*2); ctx.fillStyle=t.trim; ctx.fill(); }
-  drawPoly(ctx,[proj(-0.5,Y+0.08,Z+0.01),proj(0.5,Y+0.08,Z+0.01),proj(0.5,-Y-0.08,Z+0.01),proj(-0.5,-Y-0.08,Z+0.01)],'rgba(0,0,0,0.45)',hexToRgba(t.glow,0.8),1.5);
-  var ep=proj(0,0.12,Z+0.02); ctx.font=Math.round(scale*0.58)+'px serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(emoji||'📦',ep[0],ep[1]);
-  var np=proj(0,-0.3,Z+0.02); ctx.font='bold '+Math.max(9,Math.round(scale*0.18))+'px Inter,sans-serif'; ctx.fillStyle=t.accent; ctx.fillText(String(name||'TOLLY').toUpperCase().slice(0,9),np[0],np[1]);
-  drawPoly(ctx,[proj(-0.16,Y-0.02,Z+0.02),proj(0.16,Y-0.02,Z+0.02),proj(0.16,Y-0.22,Z+0.02),proj(-0.16,Y-0.22,Z+0.02)],t.trim,lighten(t.trim,30),1.5);
-  var lidAngle=openProgress*1.25; var lidLen=1.38,lidThick=0.34; var ca=Math.cos(lidAngle),sa=Math.sin(lidAngle);
-  function lidPoint(lx,ly,lz){ var ry=ly*ca-lz*sa; var rz=ly*sa+lz*ca; return proj(lx,Y+ry,-Z+rz); }
-  var lx=1.12; var L000=lidPoint(-lx,0,0),L100=lidPoint(lx,0,0),L110=lidPoint(lx,lidThick,0),L010=lidPoint(-lx,lidThick,0),L001=lidPoint(-lx,0,lidLen),L101=lidPoint(lx,0,lidLen),L111=lidPoint(lx,lidThick,lidLen),L011=lidPoint(-lx,lidThick,lidLen);
-  var lidFrontGrad=ctx.createLinearGradient(L001[0],L011[0],L101[0],L111[0]); lidFrontGrad.addColorStop(0,lighten(t.lid,15)); lidFrontGrad.addColorStop(1,darken(t.lid,25)); drawPoly(ctx,[L001,L101,L111,L011],lidFrontGrad,t.trim,2);
-  drawPoly(ctx,[L010,L110,L111,L011],lighten(t.lid,28),t.trim,2);
-  if(curYaw<0) drawPoly(ctx,[L100,L101,L111,L110],darken(t.lid,18),darken(t.trim,-10),1.5); else drawPoly(ctx,[L000,L001,L011,L010],darken(t.lid,18),darken(t.trim,-10),1.5);
-  var ridgeX=[-0.72,0,0.72]; for(var rri=0;rri<ridgeX.length;rri++){ var rx=ridgeX[rri]; drawPoly(ctx,[lidPoint(rx-0.08,lidThick+0.01,0.12),lidPoint(rx+0.08,lidThick+0.01,0.12),lidPoint(rx+0.08,lidThick+0.01,lidLen-0.12),lidPoint(rx-0.08,lidThick+0.01,lidLen-0.12)],hexToRgba(t.trim,0.65),null,0); }
-  ctx.save(); ctx.shadowColor=t.glow; ctx.shadowBlur=12; drawPoly(ctx,[L001,L101,L111,L011],null,hexToRgba(t.glow,0.75),1.5); ctx.restore();
-}
-function renderChestCard(canvas,slug,name,emoji){ draw3DChest(canvas,slug,name,emoji,0,-0.52); }
-var liveChestRaf=null,liveChestCanvas=null,liveChestSlug='',liveChestName='',liveChestEmoji='';
-var liveOpenProgress=0,liveOpenTarget=0,liveYaw=-0.25,liveTargetYaw=-0.25,liveDragging=false,liveLastX=0;
-function stopLiveChest(){ if(liveChestRaf){ cancelAnimationFrame(liveChestRaf); liveChestRaf=null; } if(liveChestCanvas) liveChestCanvas.onpointerdown=null; liveChestCanvas=null; }
-function startLiveChest(canvas,slug,name,emoji){ stopLiveChest(); liveChestCanvas=canvas; liveChestSlug=slug; liveChestName=name; liveChestEmoji=emoji; liveOpenProgress=0; liveOpenTarget=0; liveYaw=-0.25; liveTargetYaw=-0.25; liveDragging=false;
-  canvas.onpointerdown=function(e){ liveDragging=true; liveLastX=e.clientX; canvas.style.cursor='grabbing'; };
-  window.addEventListener('pointerup',function(){ liveDragging=false; if(liveChestCanvas) liveChestCanvas.style.cursor='grab'; });
-  window.addEventListener('pointermove',function(e){ if(!liveDragging) return; liveTargetYaw+=(e.clientX-liveLastX)*0.015; liveLastX=e.clientX; });
-  function tick(t){ liveChestRaf=requestAnimationFrame(tick); if(!liveChestCanvas) return; if(liveDragging){ liveYaw+=(liveTargetYaw-liveYaw)*0.25; } else { liveTargetYaw+=0.004; liveYaw+=(liveTargetYaw-liveYaw)*0.08; } if(liveOpenProgress<liveOpenTarget) liveOpenProgress=Math.min(1,liveOpenProgress+0.03); var floatY=Math.sin(t*0.002)*2; liveChestCanvas.style.transform='translateY('+floatY+'px)'; draw3DChest(liveChestCanvas,liveChestSlug,liveChestName,liveChestEmoji,liveOpenProgress,liveYaw); }
-  liveChestRaf=requestAnimationFrame(tick);
+function updateBalanceUI() {
+  if (!state.me) return;
+  document.getElementById('balStars').textContent = state.me.balance_stars || 0;
+  document.getElementById('balPoints').textContent = state.me.balance_points || 0;
 }
 
-// state & nav
-var me=null, currentRoute='/';
-var viewEl=document.getElementById('view');
-var balStarsEl=document.getElementById('balStars');
-var balPointsEl=document.getElementById('balPoints');
+async function refreshMe() {
+  try {
+    const d = await api('/api/me');
+    state.me = d.user;
+    updateBalanceUI();
+  } catch (e) {
+    console.error('me error', e.message);
+  }
+}
 
-async function refreshMe(){ var d=await api('/me'); me=d.user; balStarsEl.textContent=Number(me.balance_stars||0).toLocaleString('ru-RU'); balPointsEl.textContent=Number(me.balance_points||0).toLocaleString('ru-RU'); }
-function navigate(path){ currentRoute=path; var links=document.querySelectorAll('[data-nav]'); for(var i=0;i<links.length;i++) links[i].classList.toggle('active', links[i].dataset.nav===path); render(); }
-document.getElementById('brandHome').addEventListener('click',function(){ navigate('/'); });
-var navLinks=document.querySelectorAll('[data-nav]'); for(var ni=0;ni<navLinks.length;ni++){ navLinks[ni].addEventListener('click',function(){ navigate(this.dataset.nav); }); }
-document.getElementById('bal').addEventListener('click',openTopupModal);
+function renderLiveDrops(drops) {
+  const box = document.getElementById('liveDrops');
+  if (!box) return;
+  box.innerHTML = (drops || []).map(function (d) {
+    let info = {};
+    try { info = JSON.parse(d.result || '{}'); } catch (e) {}
+    const rar = info.rarity || '';
+    return '<div class="drop-card ' + rar + '"><div class="drop-info"><b>' + (info.item || 'Item') + '</b><small>@' + (d.username || 'anon') + '</small></div></div>';
+  }).join('');
+}
 
-async function loadSideDrops(){ try{ var res=await api('/public/live-drops'); var drops=res.drops||[]; var html=drops.length?drops.map(function(d){ var item='Приз',rarity='common'; try{ var j=JSON.parse(d.result); item=j.item||item; rarity=j.rarity||rarity; }catch(e){} return '<div class="drop-card '+rarity+'"><div class="drop-pic">📦</div><div class="drop-info"><b>'+esc(d.username||'anon')+'</b><small>'+esc(item)+'</small></div></div>'; }).join(''):'<div style="color:#8ba3ab;font-size:12px">Пока нет дропов</div>'; var s=document.getElementById('sideDrops'); if(s)s.innerHTML=html; var m=document.getElementById('mobileLive'); if(m)m.innerHTML=html; }catch(e){} }
+async function loadLiveDrops() {
+  try {
+    const d = await api('/api/public/live-drops');
+    renderLiveDrops(d.drops);
+  } catch (e) {}
+}
 
-async function render(){ viewEl.innerHTML='<div style="padding:40px;text-align:center;color:#8ba3ab">Загрузка...</div>'; try{ if(currentRoute==='/') return await renderHome(); if(currentRoute==='/upgrade') return await renderUpgrade(); if(currentRoute==='/rocket') return await renderRocket(); if(currentRoute==='/play') return await renderPlay(); if(currentRoute==='/backpack') return await renderBackpack(); if(currentRoute==='/leaderboard') return await renderLeaderboard(); }catch(e){ viewEl.innerHTML='<div class="panel" style="color:#f87171">Ошибка: '+esc(e.message)+'</div>'; } }
+async function loadCases() {
+  try {
+    const d = await api('/api/public/cases');
+    state.cases = d.cases || [];
+    const grid = document.getElementById('casesGrid');
+    grid.innerHTML = state.cases.map(function (c) {
+      return '<div class="case-card" data-slug="' + c.slug + '">' +
+        '<div class="case-stage"><canvas></canvas></div>' +
+        '<div class="case-body">' +
+          '<div class="case-name">' + c.name + '</div>' +
+          '<button class="case-buy-btn" onclick="openCaseModal(\'' + c.slug + '\',\'points\')">🪙 ' + c.price_points + '</button>' +
+          '<button class="case-buy-btn stars" onclick="openCaseModal(\'' + c.slug + '\',\'stars\')">⭐ ' + (c.price_stars || 0) + '</button>' +
+        '</div></div>';
+    }).join('');
+    if (window.TollyCases3D) TollyCases3D.initAll();
+  } catch (e) {
+    console.error('cases error', e.message);
+  }
+}
 
-// topup modal
-function openTopupModal(){
-  var modal=document.getElementById('modalRoot');
-  var amounts=[50,100,250,500,1000];
-  var btns=amounts.map(function(a){ return '<button class="btn-orange" data-amt="'+a+'" style="margin:4px">'+a+' ⭐</button>'; }).join('');
-  modal.innerHTML='<div class="modal-bg" id="topupBg"><div class="modal-box" style="max-width:380px">'+
-    '<div class="modal-head"><h3>Пополнить звёздами</h3><button class="close-x" id="closeTopup">✕</button></div>'+
-    '<div class="small" style="margin-bottom:10px">Оплата через Telegram Stars. Звёзды сразу поступят на баланс.</div>'+
-    '<div style="text-align:center">'+btns+'</div>'+
+let currentOpenCase = null;
+
+async function openCaseModal(slug, currency) {
+  try {
+    const d = await api('/api/cases/' + slug + '/items');
+    currentOpenCase = { slug: slug, currency: currency, case: d.case, items: d.items };
+    showCaseModal(d.case, d.items, currency);
+  } catch (e) {
+    alert('Ошибка: ' + e.message);
+  }
+}
+
+function showCaseModal(c, items, currency) {
+  const price = currency === 'stars' ? c.price_stars : c.price_points;
+  const root = document.getElementById('modalRoot');
+  root.innerHTML =
+    '<div class="modal-bg"><div class="modal-box">' +
+      '<div class="modal-head"><h3>' + c.name + '</h3><button class="close-x" onclick="closeModal()">✕</button></div>' +
+      '<div class="reel-wrap"><div class="reel-track" id="reelTrack"></div><div class="reel-pointer"></div></div>' +
+      '<div class="row" style="justify-content:center;margin-top:12px">' +
+        '<button class="btn-orange" id="doOpenBtn">Открыть за ' + (currency === 'stars' ? '⭐ ' : '🪙 ') + price + '</button>' +
+      '</div>' +
+      '<div id="openResult"></div>' +
     '</div></div>';
-  document.getElementById('topupBg').addEventListener('click',function(e){ if(e.target===this) modal.innerHTML=''; });
-  document.getElementById('closeTopup').addEventListener('click',function(){ modal.innerHTML=''; });
-  var abs=modal.querySelectorAll('[data-amt]');
-  for(var i=0;i<abs.length;i++){
-    (function(b){ b.addEventListener('click', async function(){
-      var amount=+b.dataset.amt;
-      if(!tg || typeof tg.openInvoice!=='function'){ alert('Оплата доступна только внутри Telegram'); return; }
-      try{
-        var r=await api('/stars/invoice',{method:'POST',body:JSON.stringify({amount:amount})});
-        tg.openInvoice(r.link, function(status){
-          if(status==='paid'){ setTimeout(function(){ refreshMe(); }, 1500); }
-        });
-      }catch(e){ alert(e.message); }
-    }); })(abs[i]);
-  }
+  document.getElementById('doOpenBtn').onclick = function () { doOpenCase(price); };
+  renderReel(items, 50);
 }
 
-// home
-async function renderHome(){
-  stopLiveChest();
-  var res=await api('/public/cases'); var cases=res.cases||[]; loadSideDrops();
-  var cards='';
-  for(var i=0;i<cases.length;i++){
-    var c=cases[i];
-    var tag = i%3===0 ? '<div class="case-tag">LIMITED</div>' : (i%5===0?'<div class="case-tag" style="background:linear-gradient(135deg,#ff7a00,#b45309)">HOT</div>':'');
-    var btnStars = c.price_stars>0 ? '<button class="case-buy-btn stars" data-slug="'+esc(c.slug)+'" data-curr="stars">'+STAR+' '+c.price_stars+'</button>' : '';
-    var btnPoints = '<button class="case-buy-btn" data-slug="'+esc(c.slug)+'" data-curr="points">'+COIN+' '+c.price_points+'</button>';
-    cards += '<div class="case-card" data-slug="'+esc(c.slug)+'" data-name="'+esc(c.name)+'" data-emoji="'+esc(c.image||'📦')+'">'+tag+
-      '<div class="case-timer">⏱ 11D 10H 39M</div>'+
-      '<div class="case-stage"><canvas width="240" height="170"></canvas></div>'+
-      '<div class="case-body"><div class="case-name">'+esc(c.name)+'</div><div class="case-sub">3D Chest · Tolly Gift</div>'+btnStars+btnPoints+'</div></div>';
+function renderReel(items, forcedIndex) {
+  const track = document.getElementById('reelTrack');
+  if (!track) return;
+  let html = '';
+  for (let i = 0; i < 60; i++) {
+    const it = items[i % items.length];
+    html += '<div class="reel-card ' + (it.rarity || '') + '"><div class="r-pic">' + (it.image || '📦') + '</div><small>' + it.name + '</small></div>';
   }
-  viewEl.innerHTML='<div class="section-head"><h2>New Year Special</h2><span class="badge-count">'+cases.length+' кейсов</span></div><div class="cases-grid" id="casesGrid">'+cards+'</div>';
-  var cardEls=document.querySelectorAll('#casesGrid .case-card');
-  for(var k=0;k<cardEls.length;k++){
-    (function(card){
-      var cv=card.querySelector('canvas'); renderChestCard(cv,card.dataset.slug,card.dataset.name,card.dataset.emoji);
-      var btns=card.querySelectorAll('.case-buy-btn');
-      for(var bi=0;bi<btns.length;bi++){
-        (function(b){ b.addEventListener('click',function(e){ e.stopPropagation(); openCaseModal(card.dataset.slug,card.dataset.name,card.dataset.emoji,b.dataset.curr); }); })(btns[bi]);
+  track.innerHTML = html;
+  track.style.transform = 'translateX(0px)';
+  track.style.transition = 'none';
+}
+
+let spinTimer = null;
+
+async function doOpenCase(price) {
+  if (!currentOpenCase) return;
+  const btn = document.getElementById('doOpenBtn');
+  if (btn) btn.disabled = true;
+
+  if (window.TollySFX) {
+    TollySFX.open();
+    if (spinTimer) clearInterval(spinTimer);
+    spinTimer = setInterval(function () { TollySFX.tick(); }, 80);
+  }
+
+  try {
+    const data = await api('/api/cases/' + currentOpenCase.slug + '/open', 'POST', { currency: currentOpenCase.currency });
+    refreshMe();
+
+    const track = document.getElementById('reelTrack');
+    const wrap = track.parentElement;
+    const cardW = 118;
+    const centerOffset = wrap.clientWidth / 2 - cardW / 2;
+    const rollIndex = data.rollIndex || 50;
+    const targetX = -(rollIndex * cardW - centerOffset);
+
+    track.style.transition = 'transform 3.2s cubic-bezier(.12,.82,.16,1)';
+    track.style.transform = 'translateX(' + targetX + 'px)';
+
+    setTimeout(function () {
+      if (spinTimer) { clearInterval(spinTimer); spinTimer = null; }
+      const res = document.getElementById('openResult');
+      if (res) {
+        res.innerHTML = '<div class="result-banner"><b>' + (data.item.image || '📦') + ' ' + data.item.name + '</b><br><small>' + (data.item.rarity || '') + '</small></div>';
       }
-    })(cardEls[k]);
+      if (data.rareAnim) {
+        if (window.TollySFX) TollySFX.rare();
+        if (window.triggerRareAnimation) window.triggerRareAnimation(data.item.name, data.item.rarity);
+      } else {
+        if (window.TollySFX) TollySFX.win();
+      }
+      if (btn) btn.disabled = false;
+    }, 3300);
+  } catch (e) {
+    if (spinTimer) { clearInterval(spinTimer); spinTimer = null; }
+    if (btn) btn.disabled = false;
+    alert('Ошибка: ' + e.message);
   }
 }
 
-var caseOpening=false;
-async function openCaseModal(slug,name,emoji,currency){
-  caseOpening=false; currency = currency==='stars'?'stars':'points';
-  var modal=document.getElementById('modalRoot');
-  var priceLabel = currency==='stars' ? (STAR+' ') : (COIN+' ');
-  modal.innerHTML='<div class="modal-bg" id="caseModalBg"><div class="modal-box">'+
-    '<div class="modal-head"><h3>'+esc(name)+'</h3><button class="close-x" id="closeCaseBtn">✕</button></div>'+
-    '<div class="open-stage"><canvas id="liveChest" width="340" height="230"></canvas></div>'+
-    '<div class="reel-wrap"><div class="reel-track" id="reel"></div><div class="reel-pointer"></div></div>'+
-    '<div class="open-actions"><button class="btn-orange" id="doOpenBtn">Открыть за '+priceLabel+'</button></div>'+
-    '<div id="openResult"></div>'+
+function closeModal() {
+  document.getElementById('modalRoot').innerHTML = '';
+}
+
+// ---------- Звёзды ----------
+function openStarsModal() {
+  const root = document.getElementById('modalRoot');
+  const amounts = [50, 100, 250, 500, 1000];
+  root.innerHTML =
+    '<div class="modal-bg"><div class="modal-box" style="max-width:420px">' +
+      '<div class="modal-head"><h3>Пополнить ⭐ Stars</h3><button class="close-x" onclick="closeModal()">✕</button></div>' +
+      '<div class="row">' +
+        amounts.map(function (a) { return '<button class="btn-orange" onclick="buyStars(' + a + ')">' + a + ' ⭐</button>'; }).join('') +
+      '</div>' +
     '</div></div>';
-  document.getElementById('caseModalBg').addEventListener('click',function(e){ if(e.target===this) closeCaseModal(); });
-  document.getElementById('closeCaseBtn').addEventListener('click',closeCaseModal);
-  startLiveChest(document.getElementById('liveChest'),slug,name,emoji);
-  document.getElementById('doOpenBtn').addEventListener('click', async function(){
-    if(caseOpening) return; caseOpening=true; var btn=this; btn.disabled=true; btn.textContent='Открываем...'; document.getElementById('openResult').innerHTML='';
-    try{
-      var res=await api('/cases/'+slug+'/open',{method:'POST',body:JSON.stringify({currency:currency})});
-      liveOpenTarget=1;
-      var reel=document.getElementById('reel');
-      reel.innerHTML=res.reel.map(function(it){ var isImg=it.image&&(it.image.indexOf('http')===0||it.image.indexOf('/')===0); return '<div class="reel-card '+it.rarity+'"><div class="r-pic">'+(isImg?'<img src="'+esc(it.image)+'"/>':esc(it.image||'📦'))+'</div><small>'+esc(it.name)+'</small></div>'; }).join('');
-      var W=118,WIN=50,winW=reel.parentElement.clientWidth; var target=WIN*W-(winW/2-W/2)+(Math.random()*24-12);
-      reel.style.transition='none'; reel.style.transform='translateX(0px)';
-      requestAnimationFrame(function(){ reel.style.transition='transform 4.1s cubic-bezier(0.12,0.84,0.15,1)'; reel.style.transform='translateX(-'+target+'px)'; });
-      setTimeout(async function(){
-        caseOpening=false; btn.disabled=false; btn.textContent='Открыть ещё раз'; await refreshMe();
-        var isImg=res.item.image&&(res.item.image.indexOf('http')===0||res.item.image.indexOf('/')===0);
-        document.getElementById('openResult').innerHTML='<div class="result-banner"><div style="font-size:38px">'+(isImg?'<img src="'+esc(res.item.image)+'" style="width:72px;height:72px;border-radius:12px;object-fit:cover"/>':esc(res.item.image||'🎉'))+'</div><div style="font-weight:900;font-size:16px;margin-top:4px">'+esc(res.item.name)+'</div><div style="color:#ffb800;font-weight:800">'+COIN+' '+res.item.price_points+' · '+esc(res.item.rarity)+'</div><div class="fair">Server Seed: '+esc(res.serverSeed.slice(0,20))+'...</div></div>';
-        if(['epic','legendary','mythic'].indexOf(res.item.rarity)!==-1) confettiBurst(res.item.rarity==='mythic'?140:85);
-      },4150);
-    }catch(e){ caseOpening=false; btn.disabled=false; btn.textContent='Открыть'; alert(e.message); }
-  });
-}
-function closeCaseModal(){ stopLiveChest(); document.getElementById('modalRoot').innerHTML=''; }
-
-// upgrade
-async function renderUpgrade(){
-  stopLiveChest();
-  var invData=await api('/inventory'); var owned=(invData.items||[]).filter(function(i){return i.status==='owned';}).slice(0,12);
-  viewEl.innerHTML='<div class="section-head"><h2>Upgrades</h2><span class="badge-count">Колесо апгрейда</span></div>'+
-    '<div class="upgrade-grid">'+
-      '<div class="up-panel"><h4>Select items and balance to use</h4><div class="small" style="margin-bottom:10px">Выбери валюту и множитель справа.</div>'+
-        '<div class="row"><select id="upCurrency"><option value="stars">⭐ Stars</option><option value="points">🪙 Points</option></select></div>'+
-        '<div class="up-input-row"><span id="upCurrSym">⭐</span><input id="upBet" type="number" value="10" min="1"/></div>'+
-        '<div class="up-stat"><span>Баланс</span><b id="upBal">'+Number(me.balance_stars||0)+'</b></div>'+
-        '<div class="up-stat"><span>Шанс выигрыша</span><b id="upChance">48.5%</b></div>'+
-        '<div class="up-stat"><span>Потенциальный выигрыш</span><b id="upWin">'+STAR+' 20</b></div>'+
-      '</div>'+
-      '<div class="up-center"><div class="up-wheel-outer"><div class="up-wheel" id="upWheel"><div class="up-wheel-inner"><div class="logo-fox">🦊</div><span>TOLLY</span></div></div></div><div class="up-pointer"></div><button class="btn-orange" id="upGo" style="width:100%">UPGRADE</button><div id="upResult" style="text-align:center"></div></div>'+
-      '<div class="up-panel"><h4>Select item for upgrade</h4><div class="mult-presets" id="upPresets">'+[1.5,2,3,5,10,25,50].map(function(m){return '<button data-m="'+m+'" class="'+(m===2?'active':'')+'">x'+m+'</button>';}).join('')+'</div><div class="up-input-row"><span>x</span><input id="upMult" type="number" value="2" step="0.1" min="1.1" max="100"/></div><div class="up-stat"><span>RTP</span><b>97%</b></div></div>'+
-    '</div>'+
-    '<div class="panel" style="margin-top:14px"><h4 style="margin-top:0;font-size:13px;color:#cfe3e8">Мои предметы ('+owned.length+')</h4>'+
-      (owned.length?'<div class="inv-strip" id="upInvStrip">'+owned.map(function(i){ var isImg=i.image&&(i.image.indexOf('http')===0||i.image.indexOf('/')===0); return '<div class="inv-mini" data-pp="'+i.price_points+'" data-ps="'+(i.price_stars||0)+'"><div class="m-pic">'+(isImg?'<img src="'+esc(i.image)+'"/>':esc(i.image||'📦'))+'</div><b>'+esc(i.name)+'</b><small>'+COIN+' '+i.price_points+'</small></div>'; }).join('')+'</div>':'<div class="small">Инвентарь пуст — открой кейс</div>')+
-    '</div>';
-  var wheel=document.getElementById('upWheel');
-  function paintWheel(){ var mult=Math.max(1.1,Number(document.getElementById('upMult').value)||2); var chance=Math.min(0.95,0.97/mult); var deg=Math.round(chance*360); wheel.style.background='conic-gradient(#ff7a00 0deg,#ffb800 '+deg+'deg,#22343c '+deg+'deg 360deg)'; document.getElementById('upChance').textContent=(chance*100).toFixed(1)+'%'; var bet=Number(document.getElementById('upBet').value)||0; document.getElementById('upWin').textContent=(document.getElementById('upCurrency').value==='stars'?STAR:COIN)+' '+Math.round(bet*mult); var cur=document.getElementById('upCurrency').value; document.getElementById('upCurrSym').textContent=cur==='stars'?STAR:COIN; document.getElementById('upBal').textContent=Number(cur==='stars'?(me.balance_stars||0):(me.balance_points||0)); }
-  window.updateUpPreview=paintWheel;
-  document.getElementById('upCurrency').addEventListener('change',paintWheel);
-  var presetBtns=document.querySelectorAll('#upPresets button'); for(var pi=0;pi<presetBtns.length;pi++){ (function(b){ b.addEventListener('click',function(){ for(var j=0;j<presetBtns.length;j++) presetBtns[j].classList.remove('active'); b.classList.add('active'); document.getElementById('upMult').value=b.dataset.m; paintWheel(); }); })(presetBtns[pi]); }
-  document.getElementById('upMult').addEventListener('input',paintWheel); document.getElementById('upBet').addEventListener('input',paintWheel);
-  var miniEls=document.querySelectorAll('#upInvStrip .inv-mini'); for(var mi=0;mi<miniEls.length;mi++){ (function(el){ el.addEventListener('click',function(){ var cur=document.getElementById('upCurrency').value; document.getElementById('upBet').value=cur==='stars'?el.dataset.ps:el.dataset.pp; paintWheel(); }); })(miniEls[mi]); }
-  paintWheel();
-  var spinning=false;
-  document.getElementById('upGo').addEventListener('click', async function(){
-    if(spinning) return; spinning=true; var btn=this; btn.disabled=true; btn.textContent='КРУТИМ...'; document.getElementById('upResult').innerHTML='';
-    try{ var bet=Number(document.getElementById('upBet').value); var targetMult=Number(document.getElementById('upMult').value); var currency=document.getElementById('upCurrency').value;
-      var r=await api('/games/upgrade',{method:'POST',body:JSON.stringify({bet:bet,targetMult:targetMult,currency:currency})});
-      paintWheel(); var finalDeg=360*5-r.roll*360; wheel.style.transform='rotate(0deg)'; requestAnimationFrame(function(){ wheel.style.transform='rotate('+finalDeg+'deg)'; });
-      setTimeout(async function(){ spinning=false; btn.disabled=false; btn.textContent='UPGRADE'; await refreshMe(); paintWheel(); document.getElementById('upResult').innerHTML='<div class="'+(r.win?'win':'lose')+'">'+(r.win?'🎉 Успех! +'+Math.round(r.payout)+' '+(currency==='stars'?STAR:COIN):'💥 Не повезло')+'</div>'; if(r.win) confettiBurst(targetMult>=10?120:50); },4200);
-    }catch(e){ spinning=false; btn.disabled=false; btn.textContent='UPGRADE'; alert(e.message); }
-  });
 }
 
-// rocket
-var rocketSocket=null,rocketState=null,rocketMult=1,rocketPlayers={};
-async function renderRocket(){
-  stopLiveChest(); rocketMult=1; rocketPlayers={};
-  viewEl.innerHTML='<div class="section-head"><h2>Rocket</h2><span class="badge-count">Crash</span></div><div class="hist-row" id="rocketHistory"></div><div class="rocket-stage"><canvas id="rocketCanvas"></canvas><div class="rocket-big" id="rocketBig">1.00x</div></div><div class="panel" id="rocketControls"></div><div id="rocketResult"></div><div class="panel" style="margin-top:12px"><h4 style="margin-top:0;font-size:13px;color:#cfe3e8">Игроки в раунде</h4><div id="rocketPlayers" style="font-size:13px;color:#8ba3ab">Пока пусто</div></div>';
-  drawRocketCanvas(null,false);
-  if(rocketSocket) rocketSocket.disconnect();
-  rocketSocket=io({auth:{initData:initData}});
-  rocketSocket.on('rocket:state',function(s){ rocketState=s; var m=document.getElementById('rocketBig'); if(s.phase==='waiting'){ rocketMult=1; rocketPlayers={}; if(m){ m.textContent='1.00x'; m.className='rocket-big'; } } renderRocketHist(s.history||[]); updateRocketControls(); drawRocketCanvas(1,false); });
-  rocketSocket.on('rocket:tick',function(t){ rocketMult=t.multiplier; var m=document.getElementById('rocketBig'); if(m) m.textContent=rocketMult.toFixed(2)+'x'; drawRocketCanvas(t.multiplier,false); });
-  rocketSocket.on('rocket:crash',function(c){ rocketMult=c.crashPoint; var m=document.getElementById('rocketBig'); if(m){ m.textContent=c.crashPoint.toFixed(2)+'x'; m.className='rocket-big crashed'; } document.getElementById('rocketResult').innerHTML='<div class="lose">💥 Взрыв на '+c.crashPoint.toFixed(2)+'x</div>'; drawRocketCanvas(c.crashPoint,true); updateRocketControls(); });
-  rocketSocket.on('rocket:player-joined',function(p){ rocketPlayers[p.userId]={username:p.username,amount:p.amount}; renderRocketPlayers(); });
-  rocketSocket.on('rocket:player-cashed',function(e){ if(e.userId===me.id){ document.getElementById('rocketResult').innerHTML='<div class="win">💰 Забрал '+Math.round(e.payout)+' на '+e.mult.toFixed(2)+'x</div>'; confettiBurst(40); } refreshMe(); });
-  rocketSocket.on('rocket:error',function(msg){ alert(msg); });
-  updateRocketControls();
-}
-function renderRocketHist(h){ var el=document.getElementById('rocketHistory'); if(el) el.innerHTML=h.map(function(x){return '<span class="'+(x>=2?'hot':'')+'">'+Number(x).toFixed(2)+'x</span>';}).join(''); }
-function renderRocketPlayers(){ var el=document.getElementById('rocketPlayers'); if(!el) return; var arr=Object.keys(rocketPlayers).map(function(k){return rocketPlayers[k];}); el.innerHTML=arr.length?arr.map(function(p){return '<div>👤 '+esc(p.username)+' — '+p.amount+'</div>';}).join(''):'Пока пусто'; }
-function updateRocketControls(){ var ctrl=document.getElementById('rocketControls'); if(!ctrl||!rocketState) return; if(rocketState.phase==='waiting'){ ctrl.innerHTML='<div class="row"><select id="rocketCurrency"><option value="stars">⭐ Stars</option><option value="points">🪙 Points</option></select><input id="rocketBet" type="number" value="1" min="1"/><button class="btn-orange" id="rocketBetBtn">🚀 Поставить</button></div>'; document.getElementById('rocketBetBtn').addEventListener('click',function(){ rocketSocket.emit('rocket:bet',{amount:Number(document.getElementById('rocketBet').value),currency:document.getElementById('rocketCurrency').value}); }); } else if(rocketState.phase==='running'){ ctrl.innerHTML='<button class="btn-orange" id="rocketCashBtn" style="width:100%">💰 Забрать '+rocketMult.toFixed(2)+'x</button>'; document.getElementById('rocketCashBtn').addEventListener('click',function(){ rocketSocket.emit('rocket:cashout'); }); } else { ctrl.innerHTML='<div style="padding:8px;color:#8ba3ab">Следующий раунд...</div>'; } }
-function drawRocketCanvas(mult,crashed){ var c=document.getElementById('rocketCanvas'); if(!c) return; var dpr=window.devicePixelRatio||1; var w=c.clientWidth||300,h=c.clientHeight||250; c.width=w*dpr; c.height=h*dpr; var ctx=c.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,w,h); ctx.fillStyle='rgba(255,255,255,.55)'; for(var i=0;i<42;i++){ var sx=(i*97)%w,sy=(i*53)%h; ctx.globalAlpha=.15+((i%5)*.1); ctx.fillRect(sx,sy,2,2); } ctx.globalAlpha=1; if(!mult) return; var pct=Math.min(1,Math.log10(Math.max(1,mult))/1.8); var ex=w*(0.16+pct*0.72),ey=h*(0.84-pct*0.62); ctx.beginPath(); ctx.moveTo(12,h-12); ctx.quadraticCurveTo(ex*0.6,h-12,ex,ey); ctx.strokeStyle=crashed?'#ef4444':'#ff7a00'; ctx.lineWidth=4; ctx.shadowColor=crashed?'#ef4444':'#ff7a00'; ctx.shadowBlur=16; ctx.stroke(); ctx.shadowBlur=0; ctx.font='32px serif'; ctx.fillText(crashed?'💥':'🚀',ex-16,ey+8); }
-
-// play hub
-function renderPlay(){
-  stopLiveChest();
-  var games=['Dice','Mines','Plinko','Crafts','Race'];
-  viewEl.innerHTML='<div class="section-head"><h2>Play Hub</h2><span class="badge-count">'+games.length+' игр</span></div><div class="game-tabs" id="gameTabs">'+games.map(function(g,i){return '<button data-game="'+g+'" class="'+(i===0?'active':'')+'">'+g+'</button>';}).join('')+'</div><div class="panel" id="gameArea"></div>';
-  var tabBtns=document.querySelectorAll('#gameTabs button'); for(var i=0;i<tabBtns.length;i++){ (function(b){ b.addEventListener('click',function(){ selectGame(b.dataset.game); }); })(tabBtns[i]); }
-  selectGame('Dice');
-}
-function selectGame(game){
-  var tabBtns=document.querySelectorAll('#gameTabs button'); for(var i=0;i<tabBtns.length;i++) tabBtns[i].classList.toggle('active', tabBtns[i].dataset.game===game);
-  var el=document.getElementById('gameArea'); if(!el) return;
-  var currSel='<select id="gameCurrency"><option value="stars">⭐ Stars</option><option value="points">🪙 Points</option></select>';
-  if(game==='Dice'){
-    el.innerHTML='<div class="row">'+currSel+'<input id="diceBet" type="number" value="1" style="width:90px"/><input id="diceTarget" type="range" min="2" max="98" value="50" style="flex:1"/><b id="diceVal">50%</b></div><div class="dice-bar"><div class="dice-zone" id="diceZone" style="width:50%"></div><div class="dice-needle" id="diceNeedle" style="left:0%"></div></div><div class="row"><button class="btn-orange" id="diceGo">🎲 Бросить</button></div><div id="diceResult"></div>';
-    document.getElementById('diceTarget').addEventListener('input',function(){ document.getElementById('diceVal').textContent=this.value+'%'; document.getElementById('diceZone').style.width=this.value+'%'; });
-    document.getElementById('diceGo').addEventListener('click',async function(){ try{ var bet=+document.getElementById('diceBet').value,target=+document.getElementById('diceTarget').value,currency=document.getElementById('gameCurrency').value; var r=await api('/games/dice',{method:'POST',body:JSON.stringify({bet:bet,target:target,currency:currency})}); document.getElementById('diceNeedle').style.left=r.roll+'%'; document.getElementById('diceResult').innerHTML='<div class="'+(r.win?'win':'lose')+'">Ролл '+r.roll+'% — '+(r.win?'+'+Math.round(r.payout)+' '+(currency==='stars'?STAR:COIN)+' (x'+r.multiplier.toFixed(2)+')':'проигрыш')+'</div>'; if(r.win) confettiBurst(25); refreshMe(); }catch(e){ alert(e.message); } });
-  }
-  if(game==='Mines'){
-    var session=null,opened=[];
-    function drawMines(){
-      var html='<div class="row">'+currSel+'<input id="minesBet" type="number" value="1" style="width:90px"/><select id="minesCount"><option value="3">3 мины</option><option value="5">5 мин</option><option value="10">10 мин</option><option value="24">24 мины</option></select><button class="btn-orange" id="minesStart">▶ Старт</button>'+(session?'<button class="btn-ghost" id="minesCash">💰 Забрать</button>':'')+'</div><div class="mines-grid" id="minesGrid">';
-      for(var i=0;i<25;i++){ var op=opened.indexOf(i)!==-1; html+='<div class="mine-cell '+(op?'opened':'')+'" data-i="'+i+'">'+(op?'💎':'•')+'</div>'; }
-      html+='</div><div id="minesResult"></div>'; el.innerHTML=html;
-      document.getElementById('minesStart').addEventListener('click',async function(){ try{ var bet=+document.getElementById('minesBet').value,mines=+document.getElementById('minesCount').value,currency=document.getElementById('gameCurrency').value; session=await api('/games/mines/start',{method:'POST',body:JSON.stringify({bet:bet,mines:mines,currency:currency})}); opened=[]; drawMines(); refreshMe(); }catch(e){ alert(e.message); } });
-      if(session){ document.getElementById('minesCash').addEventListener('click',async function(){ try{ var r=await api('/games/mines/cashout',{method:'POST',body:JSON.stringify({id:session.id})}); session=null; opened=[]; drawMines(); document.getElementById('minesResult').innerHTML='<div class="win">💰 Забрал +'+Math.round(r.payout)+' (x'+r.multiplier+')</div>'; confettiBurst(30); refreshMe(); }catch(e){ alert(e.message); } });
-        var cells=document.querySelectorAll('#minesGrid .mine-cell'); for(var ci=0;ci<cells.length;ci++){ (function(cell){ cell.addEventListener('click',async function(){ if(!session) return; var idx=+cell.dataset.i; if(opened.indexOf(idx)!==-1) return; try{ var r=await api('/games/mines/open',{method:'POST',body:JSON.stringify({id:session.id,cell:idx})}); if(r.boom){ session=null; cell.classList.add('boom'); cell.textContent='💣'; document.getElementById('minesResult').innerHTML='<div class="lose">💥 Мина!</div>'; setTimeout(function(){ opened=[]; drawMines(); },1000); } else { opened.push(idx); cell.classList.add('opened'); cell.textContent='💎'; document.getElementById('minesResult').innerHTML='<div class="win">💎 Безопасно! x'+r.multiplier+'</div>'; if(r.autoCashout){ session=null; opened=[]; document.getElementById('minesResult').innerHTML='<div class="win">🏆 Поле очищено! +'+Math.round(r.payout)+'</div>'; confettiBurst(60); refreshMe(); } } }catch(e){ alert(e.message); } }); })(cells[ci]); }
-      }
+async function buyStars(amount) {
+  try {
+    const d = await api('/api/stars/invoice', 'POST', { amount: amount });
+    if (tg && tg.openInvoice) {
+      tg.openInvoice(d.link, function (status) {
+        if (status === 'paid') {
+          setTimeout(refreshMe, 1500);
+        }
+      });
+    } else {
+      alert('Оплата доступна только в Telegram');
     }
-    drawMines();
-  }
-  if(game==='Plinko'){
-    el.innerHTML='<div class="row">'+currSel+'<input id="plinkoBet" type="number" value="1" style="width:90px"/><select id="plinkoRisk"><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select><button class="btn-orange" id="plinkoGo">⚡ Бросить</button></div><div class="plinko-board" id="plinkoBoard"><div class="plinko-slots" id="plinkoSlots"></div></div><div id="plinkoResult"></div>';
-    var TABLES={easy:[5.6,2.1,1.1,1,0.5,1,1.1,2.1,5.6],medium:[13,3,1.3,0.7,0.4,0.7,1.3,3,13],hard:[29,4,1.5,0.3,0.2,0.3,1.5,4,29]};
-    function buildPlinko(risk){ var b=document.getElementById('plinkoBoard'); var oldPegs=b.querySelectorAll('.peg,.ball'); for(var i=0;i<oldPegs.length;i++) oldPegs[i].remove(); document.getElementById('plinkoSlots').innerHTML=TABLES[risk].map(function(v){return '<div class="plinko-slot">x'+v+'</div>';}).join(''); var w=b.clientWidth,h=b.clientHeight-34; for(var row=1;row<=7;row++) for(var col=0;col<=row;col++){ var p=document.createElement('div'); p.className='peg'; p.style.left=(w*(col+(8-row)/2)/8)+'px'; p.style.top=(row*(h/8))+'px'; b.appendChild(p); } }
-    buildPlinko('easy'); document.getElementById('plinkoRisk').addEventListener('change',function(){ buildPlinko(this.value); });
-    document.getElementById('plinkoGo').addEventListener('click',async function(){ try{ var bet=+document.getElementById('plinkoBet').value,risk=document.getElementById('plinkoRisk').value,currency=document.getElementById('gameCurrency').value; var r=await api('/games/plinko',{method:'POST',body:JSON.stringify({bet:bet,risk:risk,currency:currency})}); refreshMe(); var b=document.getElementById('plinkoBoard'); var oldBalls=b.querySelectorAll('.ball'); for(var i=0;i<oldBalls.length;i++) oldBalls[i].remove(); var ball=document.createElement('div'); ball.className='ball'; var w=b.clientWidth,h=b.clientHeight-34; var x=0; ball.style.left=(w*0.5)+'px'; ball.style.top='8px'; b.appendChild(ball); var row=0; var tm=setInterval(function(){ row++; x+=(r.path[row-1]?1:0); ball.style.top=(row*(h/8)+6)+'px'; ball.style.left=(w*(x+(8-row)/2)/8)+'px'; if(row>=8){ clearInterval(tm); document.getElementById('plinkoResult').innerHTML='<div class="win">x'+r.mult+' → +'+Math.round(r.payout)+' '+(currency==='stars'?STAR:COIN)+'</div>'; if(r.mult>=5) confettiBurst(40); } },110); }catch(e){ alert(e.message); } });
-  }
-  if(game==='Crafts'){
-    var sel=4;
-    function drawCrafts(){ var html='<div class="row">'+currSel+'<input id="crBet" type="number" value="1" style="width:90px"/><select id="crMode"><option value="safe">Safe x3</option><option value="normal">Normal x5</option><option value="risky">Risky x100</option></select><button class="btn-orange" id="crGo">⚡ Крафт</button></div><div class="crafts-grid" id="craftsGrid">'; for(var i=0;i<9;i++) html+='<div class="craft-slot '+(i===sel?'selected':'')+'" data-i="'+i+'">'+(i===sel?'🎯':'❔')+'</div>'; html+='</div><div id="crResult"></div>'; el.innerHTML=html; var slots=document.querySelectorAll('#craftsGrid .craft-slot'); for(var si=0;si<slots.length;si++){ (function(s){ s.addEventListener('click',function(){ sel=+s.dataset.i; drawCrafts(); }); })(slots[si]); } document.getElementById('crGo').addEventListener('click',async function(){ try{ var bet=+document.getElementById('crBet').value,mode=document.getElementById('crMode').value,currency=document.getElementById('gameCurrency').value; var r=await api('/games/crafts',{method:'POST',body:JSON.stringify({bet:bet,mode:mode,slot:sel,currency:currency})}); var slots2=document.querySelectorAll('#craftsGrid .craft-slot'); for(var i=0;i<slots2.length;i++){ var s=slots2[i]; if(+s.dataset.i===r.winningSlot){ s.classList.add('win'); s.textContent='💎'; } else { s.classList.add('lose'); s.textContent='💨'; } } document.getElementById('crResult').innerHTML='<div class="'+(r.win?'win':'lose')+'">'+(r.win?'🏆 +'+Math.round(r.payout)+' '+(currency==='stars'?STAR:COIN):'Выигрышный слот #'+(r.winningSlot+1))+'</div>'; if(r.win) confettiBurst(80); refreshMe(); }catch(e){ alert(e.message); } }); }
-    drawCrafts();
-  }
-  if(game==='Race'){
-    var CH=[['Ice','🧊'],['Fire','🔥'],['Shadow','🥷'],['Storm','⛈️'],['Leaf','🌿'],['Bolt','⚡']];
-    el.innerHTML='<div class="row">'+currSel+'<input id="raceBet" type="number" value="1" style="width:90px"/><select id="raceChar">'+CH.map(function(c){return '<option value="'+c[0]+'">'+c[1]+' '+c[0]+'</option>';}).join('')+'</select><button class="btn-orange" id="raceGo">🏁 Заезд</button></div><div id="raceTracks">'+CH.map(function(c){return '<div class="race-track" data-char="'+c[0]+'"><span>'+c[1]+'</span><div class="race-lane"><span class="race-runner" style="left:0%">'+c[1]+'</span></div></div>';}).join('')+'</div><div id="raceResult"></div>';
-    document.getElementById('raceGo').addEventListener('click',async function(){ try{ var bet=+document.getElementById('raceBet').value,character=document.getElementById('raceChar').value,currency=document.getElementById('gameCurrency').value; var r=await api('/games/race',{method:'POST',body:JSON.stringify({bet:bet,character:character,currency:currency})}); var tracks=document.querySelectorAll('#raceTracks .race-track'); for(var i=0;i<tracks.length;i++){ var tr=tracks[i]; var place=r.order.indexOf(tr.dataset.char); tr.querySelector('.race-runner').style.left=Math.max(10,92-place*14-Math.random()*4)+'%'; } setTimeout(function(){ document.getElementById('raceResult').innerHTML='<div class="'+(r.win?'win':'lose')+'">🏆 Победитель: '+r.winner+' — '+(r.win?'+'+Math.round(r.payout)+' '+(currency==='stars'?STAR:COIN):'проигрыш')+'</div>'; if(r.win) confettiBurst(50); refreshMe(); },1800); }catch(e){ alert(e.message); } });
+  } catch (e) {
+    alert('Ошибка: ' + e.message);
   }
 }
 
-// backpack
-async function renderBackpack(){
-  stopLiveChest(); var d=await api('/inventory'); var items=d.items||[];
-  if(!items.length){ viewEl.innerHTML='<div class="section-head"><h2>Инвентарь</h2></div><div class="panel" style="color:#8ba3ab">Пока пусто — открой кейс!</div>'; return; }
-  viewEl.innerHTML='<div class="section-head"><h2>Инвентарь</h2><span class="badge-count">'+items.length+' предметов</span></div><div class="inv-grid">'+items.map(function(i){ var isImg=i.image&&(i.image.indexOf('http')===0||i.image.indexOf('/')===0); var sellPts='<button class="btn-orange sell-btn" data-id="'+i.id+'" data-curr="points" style="width:100%;padding:7px;font-size:12px;margin-top:4px">Продать за '+COIN+' '+i.price_points+'</button>'; var sellStars=(i.price_stars>0)?'<button class="btn-orange sell-btn" data-id="'+i.id+'" data-curr="stars" style="width:100%;padding:7px;font-size:12px;margin-top:4px;background:linear-gradient(135deg,#facc15,#f59e0b)">Продать за '+STAR+' '+i.price_stars+'</button>':''; return '<div class="inv-card '+i.rarity+'"><div class="pic">'+(isImg?'<img src="'+esc(i.image)+'"/>':esc(i.image||'📦'))+'</div><b style="font-size:13px">'+esc(i.name)+'</b><div style="color:#8ba3ab;font-size:11px;margin:3px 0">'+esc(i.rarity)+'</div>'+(i.status==='owned'?sellPts+sellStars:'<small style="color:#8ba3ab">'+esc(i.status)+'</small>')+'</div>'; }).join('')+'</div>';
-  var sellBtns=document.querySelectorAll('.sell-btn'); for(var si=0;si<sellBtns.length;si++){ (function(b){ b.addEventListener('click',async function(){ try{ await api('/inventory/'+b.dataset.id+'/sell',{method:'POST',body:JSON.stringify({currency:b.dataset.curr})}); await refreshMe(); renderBackpack(); }catch(e){ alert(e.message); } }); })(sellBtns[si]); }
+// ---------- Upgrade ----------
+async function playUpgrade() {
+  const currency = document.getElementById('upCurrency').value;
+  const bet = Number(document.getElementById('upBet').value);
+  const targetMult = Number(document.getElementById('upMult').value);
+  try {
+    const d = await api('/api/games/upgrade', 'POST', { currency: currency, bet: bet, targetMult: targetMult });
+    refreshMe();
+    document.getElementById('upResult').innerHTML = d.win
+      ? '<div class="win">Победа! Выигрыш: ' + d.payout.toFixed(2) + '</div>'
+      : '<div class="lose">Проигрыш (шанс ' + (d.chance * 100).toFixed(1) + '%)</div>';
+    if (window.TollySFX) d.win ? TollySFX.win() : TollySFX.tick();
+  } catch (e) { alert('Ошибка: ' + e.message); }
 }
 
-// leaderboard
-async function renderLeaderboard(){ stopLiveChest(); var d=await api('/leaderboard'); var rows=d.rows||[]; viewEl.innerHTML='<div class="section-head"><h2>Leaderboard</h2></div><div class="panel">'+(rows.length?rows.map(function(r,i){ var medal=i===0?'🥇':i===1?'🥈':i===2?'🥉':(i+1)+'.'; return '<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(255,255,255,.06)"><span>'+medal+' <b>'+esc(r.username||'anon')+'</b></span><span style="color:#ffb800;font-weight:800">'+COIN+' '+Math.round(r.won)+'</span></div>'; }).join(''):'<div style="color:#8ba3ab">Пока пусто</div>')+'</div>'; }
-
-// ADMIN
-var adminData={cases:[],items:[],users:[],rigs:[],transactions:[]};
-document.getElementById('adminBtn').addEventListener('click',openAdmin);
-async function openAdmin(){
-  try{
-    var r=await Promise.all([api('/admin/cases-full'),api('/admin/users'),api('/admin/rigs'),api('/admin/rocket-force'),api('/admin/transactions')]);
-    adminData.cases=r[0].cases; adminData.items=r[0].items; adminData.users=r[1].users; adminData.rigs=r[2].rigs; adminData.rocketForce=r[3].crash; adminData.transactions=r[4].rows;
-    renderAdmin('users');
-  }catch(e){ alert('Админка доступна только админу или в DEV-режиме. '+e.message); }
-}
-function renderAdmin(tab){
-  var modal=document.getElementById('modalRoot');
-  var tabs='<div class="admin-tabs">'+[['users','Пользователи'],['cases','Кейсы'],['rigs','Подкрутки'],['pay','Платежи']].map(function(t){return '<button data-tab="'+t[0]+'" class="'+(tab===t[0]?'active':'')+'">'+t[1]+'</button>';}).join('')+'</div>';
-  var body='';
-  if(tab==='users'){
-    body='<div class="admin-row"><input id="adminUserQ" placeholder="Поиск по username / tg_id / id"/><button id="adminUserSearch">Найти</button></div>';
-    body+='<div style="max-height:50vh;overflow:auto">'+adminData.users.map(function(u){ return '<div class="admin-row"><span style="min-width:40px">#'+u.id+'</span><span style="min-width:60px">'+esc(u.username||'-')+'</span><span class="small">tg:'+u.tg_id+'</span><span style="color:#facc15">⭐'+u.balance_stars+'</span><span style="color:#facc15">🪙'+u.balance_points+'</span><button class="sec" data-uid="'+u.id+'" data-curr="stars" data-amt="100">+100⭐</button><button class="sec" data-uid="'+u.id+'" data-curr="points" data-amt="1000">+1000🪙</button><input type="number" placeholder="сумма" data-amt-input="'+u.id+'" style="max-width:80px"/><select data-curr-select="'+u.id+'"><option value="stars">⭐</option><option value="points">🪙</option></select><button data-add-bal="'+u.id+'">Начислить</button></div>'; }).join('')+'</div>';
-  }
-  if(tab==='cases'){
-    body='<div style="max-height:55vh;overflow:auto">'+adminData.cases.map(function(c){ var items=adminData.items.filter(function(it){return it.case_id===c.id;}); return '<div style="border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px"><div class="admin-row"><input value="'+esc(c.name)+'" data-cname="'+c.id+'"/><input type="number" value="'+c.price_stars+'" data-cstars="'+c.id+'" style="max-width:70px"/><input type="number" value="'+c.price_points+'" data-cpoints="'+c.id+'" style="max-width:70px"/><input value="'+esc(c.image||'')+'" data-cimg="'+c.id+'" placeholder="эмодзи/URL"/><label class="small"><input type="checkbox" '+(c.is_active?'checked':'')+' data-cactive="'+c.id+'"/> активен</label><button data-save-case="'+c.id+'">Сохранить</button></div><div class="small">Предметы:</div>'+items.map(function(it){ return '<div class="admin-row"><input value="'+esc(it.name)+'" data-iname="'+it.id+'"/><input type="number" value="'+it.weight+'" data-iw="'+it.id+'" style="max-width:60px"/><input type="number" value="'+it.price_stars+'" data-istars="'+it.id+'" style="max-width:60px"/><input type="number" value="'+it.price_points+'" data-ipts="'+it.id+'" style="max-width:60px"/><input value="'+esc(it.image||'')+'" data-iimg="'+it.id+'" placeholder="эмодзи/URL" style="max-width:90px"/><button data-save-item="'+it.id+'">OK</button></div>'; }).join('')+'</div>'; }).join('')+'</div>';
-  }
-  if(tab==='rigs'){
-    body='<div class="small" style="margin-bottom:8px">Подкрутка кейса: если указать предмет — он выпадет принудительно. Если указать JSON весов — изменятся шансы редкостей (например {"epic":5,"mythic":10}).</div>';
-    body+='<div class="admin-row"><select id="rigCase">'+adminData.cases.map(function(c){return '<option value="'+c.id+'">'+esc(c.name)+'</option>';}).join('')+'</select><input id="rigUser" placeholder="ID пользователя (пусто = все)" style="max-width:160px"/><select id="rigItem"><option value="">— не принуждать —</option></select><input id="rigWeights" placeholder=\'{"epic":5,"mythic":10}\' style="max-width:160px"/><button id="rigAdd">Добавить</button></div>';
-    body+='<div style="max-height:30vh;overflow:auto">'+adminData.rigs.map(function(r){ return '<div class="admin-row"><span>#'+r.id+'</span><span>'+esc(r.case_name||'')+'</span><span class="small">user:'+(r.user_name||r.user_id||'все')+'</span><span class="small">item:'+(r.item_name||'-')+'</span><span class="small">weights:'+(r.weights_json||'-')+'</span><button class="sec" data-del-rig="'+r.id+'">Удалить</button></div>'; }).join('')+'</div>';
-    body+='<div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px"><b>Rocket: принудительный crash следующего раунда</b><div class="admin-row"><input id="rocketForceInput" type="number" step="0.01" value="'+(adminData.rocketForce||'')+'" placeholder="например 1.5"/><button id="rocketForceSet">Задать</button><button class="sec" id="rocketForceClear">Сбросить</button></div></div>';
-  }
-  if(tab==='pay'){
-    body='<div style="max-height:55vh;overflow:auto">'+adminData.transactions.map(function(t){ return '<div class="admin-row"><span>#'+t.id+'</span><span class="small">'+new Date(t.created_at*1000).toLocaleString()+'</span><span>'+esc(t.username||t.user_id)+'</span><span>'+t.type+'</span><span style="color:#facc15">'+t.currency+' '+t.amount+'</span><span class="small">'+esc(t.meta||'')+'</span></div>'; }).join('')+'</div>';
-  }
-  modal.innerHTML='<div class="modal-bg" id="adminBg"><div class="modal-box" style="max-width:760px"><div class="modal-head"><h3>⚙️ Админка</h3><button class="close-x" id="closeAdmin">✕</button></div>'+tabs+body+'</div></div>';
-  document.getElementById('adminBg').addEventListener('click',function(e){ if(e.target===this) modal.innerHTML=''; });
-  document.getElementById('closeAdmin').addEventListener('click',function(){ modal.innerHTML=''; });
-  var tabBtns=modal.querySelectorAll('.admin-tabs button'); for(var i=0;i<tabBtns.length;i++){ (function(b){ b.addEventListener('click',function(){ renderAdmin(b.dataset.tab); }); })(tabBtns[i]); }
-  // users events
-  if(tab==='users'){
-    document.getElementById('adminUserSearch').addEventListener('click',async function(){ var q=document.getElementById('adminUserQ').value; var r=await api('/admin/users?q='+encodeURIComponent(q)); adminData.users=r.users; renderAdmin('users'); });
-    var plusBtns=modal.querySelectorAll('[data-uid]'); for(var pb=0;pb<plusBtns.length;pb++){ (function(b){ b.addEventListener('click',async function(){ try{ await api('/admin/user-balance',{method:'POST',body:JSON.stringify({userId:+b.dataset.uid,currency:b.dataset.curr,amount:+b.dataset.amt,mode:'add'})}); var r=await api('/admin/users'); adminData.users=r.users; renderAdmin('users'); }catch(e){ alert(e.message); } }); })(plusBtns[pb]); }
-    var addBtns=modal.querySelectorAll('[data-add-bal]'); for(var ab=0;ab<addBtns.length;ab++){ (function(b){ b.addEventListener('click',async function(){ var uid=+b.dataset.addBal; var inp=modal.querySelector('[data-amt-input="'+uid+'"]'); var sel=modal.querySelector('[data-curr-select="'+uid+'"]'); try{ await api('/admin/user-balance',{method:'POST',body:JSON.stringify({userId:uid,currency:sel.value,amount:Number(inp.value)||0,mode:'add'})}); var r=await api('/admin/users'); adminData.users=r.users; renderAdmin('users'); }catch(e){ alert(e.message); } }); })(addBtns[ab]); }
-  }
-  if(tab==='cases'){
-    var saveCaseBtns=modal.querySelectorAll('[data-save-case]'); for(var sc=0;sc<saveCaseBtns.length;sc++){ (function(b){ b.addEventListener('click',async function(){ var id=+b.dataset.saveCase; var name=modal.querySelector('[data-cname="'+id+'"]').value; var stars=+modal.querySelector('[data-cstars="'+id+'"]').value; var points=+modal.querySelector('[data-cpoints="'+id+'"]').value; var img=modal.querySelector('[data-cimg="'+id+'"]').value; var active=modal.querySelector('[data-cactive="'+id+'"]').checked?1:0; try{ await api('/admin/case-update',{method:'POST',body:JSON.stringify({id:id,name:name,price_stars:stars,price_points:points,image:img,is_active:active})}); b.textContent='✓'; setTimeout(function(){ b.textContent='Сохранить'; },800); }catch(e){ alert(e.message); } }); })(saveCaseBtns[sc]); }
-    var saveItemBtns=modal.querySelectorAll('[data-save-item]'); for(var si=0;si<saveItemBtns.length;si++){ (function(b){ b.addEventListener('click',async function(){ var id=+b.dataset.saveItem; var name=modal.querySelector('[data-iname="'+id+'"]').value; var w=+modal.querySelector('[data-iw="'+id+'"]').value; var stars=+modal.querySelector('[data-istars="'+id+'"]').value; var pts=+modal.querySelector('[data-ipts="'+id+'"]').value; var img=modal.querySelector('[data-iimg="'+id+'"]').value; try{ await api('/admin/item-update',{method:'POST',body:JSON.stringify({id:id,name:name,weight:w,price_stars:stars,price_points:pts,image:img})}); b.textContent='✓'; setTimeout(function(){ b.textContent='OK'; },800); }catch(e){ alert(e.message); } }); })(saveItemBtns[si]); }
-  }
-  if(tab==='rigs'){
-    var rigCaseSel=document.getElementById('rigCase'); var rigItemSel=document.getElementById('rigItem');
-    function fillItems(){ var cid=+rigCaseSel.value; rigItemSel.innerHTML='<option value="">— не принуждать —</option>'+adminData.items.filter(function(it){return it.case_id===cid;}).map(function(it){return '<option value="'+it.id+'">'+esc(it.name)+' ('+esc(it.rarity)+')</option>';}).join(''); }
-    rigCaseSel.addEventListener('change',fillItems); fillItems();
-    document.getElementById('rigAdd').addEventListener('click',async function(){ try{ await api('/admin/case-rig',{method:'POST',body:JSON.stringify({case_id:+rigCaseSel.value,user_id:document.getElementById('rigUser').value?+document.getElementById('rigUser').value:null,forced_item_id:rigItemSel.value?+rigItemSel.value:null,weights_json:document.getElementById('rigWeights').value||null})}); var r=await api('/admin/rigs'); adminData.rigs=r.rigs; renderAdmin('rigs'); }catch(e){ alert(e.message); } });
-    var delRigBtns=modal.querySelectorAll('[data-del-rig]'); for(var dr=0;dr<delRigBtns.length;dr++){ (function(b){ b.addEventListener('click',async function(){ try{ await api('/admin/case-rig/'+b.dataset.delRig,{method:'DELETE'}); var r=await api('/admin/rigs'); adminData.rigs=r.rigs; renderAdmin('rigs'); }catch(e){ alert(e.message); } }); })(delRigBtns[dr]); }
-    document.getElementById('rocketForceSet').addEventListener('click',async function(){ var v=document.getElementById('rocketForceInput').value; try{ var r=await api('/admin/rocket-force',{method:'POST',body:JSON.stringify({crash:v===''?null:Number(v)})}); adminData.rocketForce=r.crash; alert('Crash следующего раунда: '+(r.crash||'случайный')); renderAdmin('rigs'); }catch(e){ alert(e.message); } });
-    document.getElementById('rocketForceClear').addEventListener('click',async function(){ try{ var r=await api('/admin/rocket-force',{method:'POST',body:JSON.stringify({crash:null})}); adminData.rocketForce=null; alert('Сброшено'); renderAdmin('rigs'); }catch(e){ alert(e.message); } });
-  }
+// ---------- Rocket ----------
+let socket = null;
+function initSocket() {
+  if (socket) return;
+  socket = io({ auth: { initData: initDataHeader() } });
+  socket.on('rocket:state', function (s) {
+    const m = document.getElementById('rocketMult');
+    if (s.phase === 'waiting') {
+      if (m) { m.textContent = 'Ожидание...'; m.className = 'rocket-big'; }
+      document.getElementById('rkStatus').textContent = 'Раунд начнётся через ' + Math.max(0, Math.ceil((s.startAt - Date.now()) / 1000)) + 'с';
+    } else {
+      if (m) { m.textContent = '1.00x'; m.className = 'rocket-big'; }
+    }
+    renderRocketHistory(s.history || []);
+  });
+  socket.on('rocket:tick', function (d) {
+    const m = document.getElementById('rocketMult');
+    if (m) m.textContent = d.multiplier.toFixed(2) + 'x';
+  });
+  socket.on('rocket:crash', function (d) {
+    const m = document.getElementById('rocketMult');
+    if (m) { m.textContent = '💥 ' + d.crashPoint.toFixed(2) + 'x'; m.className = 'rocket-big crashed'; }
+  });
+  socket.on('rocket:error', function (e) {
+    document.getElementById('rkStatus').textContent = 'Ошибка: ' + e;
+  });
+  socket.on('rocket:player-cashed', function (d) {
+    if (state.me && d.userId === state.me.id) {
+      refreshMe();
+      document.getElementById('rkStatus').textContent = 'Выведено по ' + d.mult.toFixed(2) + 'x: +' + d.payout.toFixed(2);
+    }
+  });
 }
 
-// online & drops
-var onlineBase=2300+Math.floor(Math.random()*120);
-setInterval(function(){ onlineBase+=Math.floor(Math.random()*9)-4; var el=document.getElementById('onlineNum'); if(el) el.textContent=onlineBase.toLocaleString('ru-RU'); },3500);
-setInterval(loadSideDrops,8000);
+function renderRocketHistory(list) {
+  const el = document.getElementById('rocketHistory');
+  if (!el) return;
+  el.innerHTML = list.map(function (x) {
+    return '<span class="' + (x >= 2 ? 'hot' : '') + '">' + Number(x).toFixed(2) + 'x</span>';
+  }).join('');
+}
 
-(async function init(){
-  try{ await refreshMe(); navigate('/'); loadSideDrops(); }
-  catch(e){ viewEl.innerHTML='<div class="panel" style="color:#f87171">Ошибка загрузки: '+esc(e.message)+'<div class="fair">Проверь переменные окружения в Render.</div></div>'; }
+function rocketBet() {
+  if (!socket) initSocket();
+  const amount = Number(document.getElementById('rkBet').value);
+  const currency = document.getElementById('rkCurrency').value;
+  const autoCashout = Number(document.getElementById('rkAuto').value) || null;
+  socket.emit('rocket:bet', { amount: amount, currency: currency, autoCashout: autoCashout });
+}
+function rocketCashout() {
+  if (socket) socket.emit('rocket:cashout');
+}
+
+// ---------- Mini games ----------
+let activeGame = 'dice';
+function renderGameParams() {
+  const box = document.getElementById('gmParams');
+  if (activeGame === 'dice') {
+    box.innerHTML = '<input id="gmTarget" type="number" value="50" min="2" max="98" style="width:70px" />';
+  } else if (activeGame === 'plinko') {
+    box.innerHTML = '<select id="gmRisk"><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select>';
+  } else if (activeGame === 'mines') {
+    box.innerHTML = '<input id="gmMines" type="number" value="3" min="3" max="24" style="width:70px" />';
+  } else if (activeGame === 'crafts') {
+    box.innerHTML = '<select id="gmMode"><option value="safe">Safe x3</option><option value="normal">Normal x5</option><option value="risky">Risky x100</option></select><input id="gmSlot" type="number" value="0" min="0" max="8" style="width:60px" />';
+  } else if (activeGame === 'race') {
+    box.innerHTML = '<select id="gmChar"><option>Ice</option><option>Fire</option><option>Shadow</option><option>Storm</option><option>Leaf</option><option>Bolt</option></select>';
+  }
+}
+async function playMiniGame() {
+  const currency = document.getElementById('gmCurrency').value;
+  const bet = Number(document.getElementById('gmBet').value);
+  const resBox = document.getElementById('gmResult');
+  try {
+    let d;
+    if (activeGame === 'dice') {
+      d = await api('/api/games/dice', 'POST', { currency: currency, bet: bet, target: Number(document.getElementById('gmTarget').value) });
+      resBox.innerHTML = d.win ? '<div class="win">Dice: ' + d.roll + ' — Победа! +' + d.payout.toFixed(2) + '</div>' : '<div class="lose">Dice: ' + d.roll + ' — Проигрыш</div>';
+    } else if (activeGame === 'plinko') {
+      d = await api('/api/games/plinko', 'POST', { currency: currency, bet: bet, risk: document.getElementById('gmRisk').value });
+      resBox.innerHTML = '<div class="win">Plinko x' + d.mult + ' → +' + d.payout.toFixed(2) + '</div>';
+    } else if (activeGame === 'mines') {
+      d = await api('/api/games/mines/start', 'POST', { currency: currency, bet: bet, mines: Number(document.getElementById('gmMines').value) });
+      resBox.innerHTML = '<div class="small">Mines сессия: ' + d.id + '</div>';
+    } else if (activeGame === 'crafts') {
+      d = await api('/api/games/crafts', 'POST', { currency: currency, bet: bet, mode: document.getElementById('gmMode').value, slot: Number(document.getElementById('gmSlot').value) });
+      resBox.innerHTML = d.win ? '<div class="win">Crafts Победа! +' + d.payout.toFixed(2) + '</div>' : '<div class="lose">Crafts Проигрыш (выигрышный слот ' + d.winningSlot + ')</div>';
+    } else if (activeGame === 'race') {
+      d = await api('/api/games/race', 'POST', { currency: currency, bet: bet, character: document.getElementById('gmChar').value });
+      resBox.innerHTML = d.win ? '<div class="win">Race: победил ' + d.winner + ' — Победа!</div>' : '<div class="lose">Race: победил ' + d.winner + '</div>';
+    }
+    refreshMe();
+    if (window.TollySFX) (d && (d.win || d.mult)) ? TollySFX.win() : TollySFX.tick();
+  } catch (e) { alert('Ошибка: ' + e.message); }
+}
+
+// ---------- Inventory ----------
+async function loadInventory() {
+  try {
+    const d = await api('/api/inventory');
+    const box = document.getElementById('invList');
+    box.innerHTML = (d.items || []).map(function (it) {
+      return '<div class="admin-row">' +
+        '<div style="font-size:22px">' + (it.image || '📦') + '</div>' +
+        '<div style="flex:2"><b>' + it.name + '</b><div class="small">' + (it.rarity || '') + ' · ' + (it.status || '') + '</div></div>' +
+        (it.status === 'owned' ? '<button onclick="sellItem(' + it.id + ',\'points\')">Продать 🪙 ' + it.price_points + '</button>' : '') +
+        (it.status === 'owned' ? '<button onclick="sellItem(' + it.id + ',\'stars\')">⭐ ' + (it.price_stars || 0) + '</button>' : '') +
+      '</div>';
+    }).join('') || '<div class="small">Пусто</div>';
+  } catch (e) {}
+}
+async function sellItem(id, currency) {
+  try {
+    await api('/api/inventory/' + id + '/sell', 'POST', { currency: currency });
+    refreshMe();
+    loadInventory();
+  } catch (e) { alert('Ошибка: ' + e.message); }
+}
+
+// ---------- Leaderboard ----------
+async function loadLeaderboard() {
+  try {
+    const d = await api('/api/leaderboard');
+    document.getElementById('lbList').innerHTML = (d.rows || []).map(function (r, i) {
+      return '<div class="admin-row"><b>#' + (i + 1) + '</b><span>@' + (r.username || 'anon') + '</span><span style="margin-left:auto">Выигрыш: ' + Number(r.won).toFixed(2) + '</span></div>';
+    }).join('') || '<div class="small">Пусто</div>';
+  } catch (e) {}
+}
+
+// ---------- Admin ----------
+function openAdmin() {
+  const root = document.getElementById('modalRoot');
+  root.innerHTML =
+    '<div class="modal-bg"><div class="modal-box" style="max-width:900px">' +
+      '<div class="modal-head"><h3>⚙️ Админка</h3><button class="close-x" onclick="closeModal()">✕</button></div>' +
+      '<div class="admin-tabs">' +
+        '<button class="active" onclick="adminTab(\'users\', this)">Пользователи</button>' +
+        '<button onclick="adminTab(\'cases\', this)">Кейсы</button>' +
+        '<button onclick="adminTab(\'rigs\', this)">Подкрутки</button>' +
+        '<button onclick="adminTab(\'tx\', this)">Платежи</button>' +
+      '</div>' +
+      '<div id="adminContent"></div>' +
+    '</div></div>';
+  adminTab('users');
+}
+async function adminTab(tab, btn) {
+  if (btn) {
+    document.querySelectorAll('.admin-tabs button').forEach(function (b) { b.classList.remove('active'); });
+    btn.classList.add('active');
+  }
+  const box = document.getElementById('adminContent');
+  box.innerHTML = '<div class="small">Загрузка...</div>';
+  try {
+    if (tab === 'users') {
+      const d = await api('/api/admin/users?q=');
+      box.innerHTML = (d.users || []).map(function (u) {
+        return '<div class="admin-row">' +
+          '<span>#' + u.id + ' @' + (u.username || '-') + '</span>' +
+          '<span>⭐ ' + u.balance_stars + ' 🪙 ' + u.balance_points + '</span>' +
+          '<input id="amt_' + u.id + '" type="number" value="100" style="max-width:80px" />' +
+          '<select id="cur_' + u.id + '"><option value="stars">⭐</option><option value="points">🪙</option></select>' +
+          '<button onclick="adminAdjust(' + u.id + ')">Начислить</button>' +
+        '</div>';
+      }).join('') || '<div class="small">Нет пользователей</div>';
+    } else if (tab === 'cases') {
+      const d = await api('/api/admin/cases-full');
+      box.innerHTML = (d.cases || []).map(function (c) {
+        return '<div class="admin-row">' +
+          '<input id="cn_' + c.id + '" value="' + c.name + '" />' +
+          '<input id="cps_' + c.id + '" type="number" value="' + c.price_stars + '" style="max-width:70px" />' +
+          '<input id="cpp_' + c.id + '" type="number" value="' + c.price_points + '" style="max-width:70px" />' +
+          '<button onclick="adminSaveCase(' + c.id + ')">Сохранить</button>' +
+        '</div>';
+      }).join('');
+    } else if (tab === 'rigs') {
+      const d = await api('/api/admin/rigs');
+      const rf = await api('/api/admin/rocket-force');
+      box.innerHTML =
+        '<div class="admin-row"><b>Rocket crash следующего раунда:</b> <input id="rkForce" type="number" step="0.1" value="' + (rf.crash || '') + '" /><button onclick="adminRocketForce()">Задать</button></div>' +
+        '<div class="admin-row">' +
+          '<select id="rigCase">' + (d.cases || []).map(function (c) { return '<option value="' + c.id + '">' + c.name + '</option>'; }).join('') + '</select>' +
+          '<input id="rigUser" type="number" placeholder="user_id (пусто=все)" />' +
+          '<input id="rigForce" type="number" placeholder="forced_item_id" />' +
+          '<input id="rigWeights" placeholder=\'{"epic":5}\' />' +
+          '<button onclick="adminAddRig()">Добавить</button>' +
+        '</div>' +
+        (d.rigs || []).map(function (r) {
+          return '<div class="admin-row"><span>#' + r.id + ' кейс ' + (r.case_name || r.case_id) + ' · user ' + (r.user_name || r.user_id || 'все') + ' · force ' + (r.item_name || '-') + '</span><button onclick="adminDelRig(' + r.id + ')">Удалить</button></div>';
+        }).join('');
+    } else if (tab === 'tx') {
+      const d = await api('/api/admin/transactions');
+      box.innerHTML = (d.rows || []).map(function (t) {
+        return '<div class="admin-row"><span>#' + t.id + ' @' + (t.username || '-') + '</span><span>' + t.type + '</span><span>' + t.currency + ' ' + t.amount + '</span></div>';
+      }).join('') || '<div class="small">Пусто</div>';
+    }
+  } catch (e) {
+    box.innerHTML = '<div class="lose">Ошибка: ' + e.message + '</div>';
+  }
+}
+async function adminAdjust(userId) {
+  const amt = Number(document.getElementById('amt_' + userId).value);
+  const cur = document.getElementById('cur_' + userId).value;
+  await api('/api/admin/user-balance', 'POST', { userId: userId, currency: cur, amount: amt, mode: 'add' });
+  adminTab('users');
+  refreshMe();
+}
+async function adminSaveCase(id) {
+  await api('/api/admin/case-update', 'POST', {
+    id: id,
+    name: document.getElementById('cn_' + id).value,
+    price_stars: Number(document.getElementById('cps_' + id).value),
+    price_points: Number(document.getElementById('cpp_' + id).value)
+  });
+  adminTab('cases');
+}
+async function adminAddRig() {
+  const case_id = Number(document.getElementById('rigCase').value);
+  const user_id = Number(document.getElementById('rigUser').value) || null;
+  const forced_item_id = Number(document.getElementById('rigForce').value) || null;
+  const weights_json = document.getElementById('rigWeights').value || null;
+  await api('/api/admin/case-rig', 'POST', { case_id: case_id, user_id: user_id, forced_item_id: forced_item_id, weights_json: weights_json });
+  adminTab('rigs');
+}
+async function adminDelRig(id) {
+  await api('/api/admin/case-rig/' + id, 'DELETE');
+  adminTab('rigs');
+}
+async function adminRocketForce() {
+  const v = document.getElementById('rkForce').value;
+  await api('/api/admin/rocket-force', 'POST', { crash: v === '' ? null : Number(v) });
+  adminTab('rigs');
+}
+
+// ---------- Router ----------
+function showView(view) {
+  state.currentView = view;
+  const map = {
+    '/': 'viewCases',
+    '/upgrade': 'viewUpgrade',
+    '/rocket': 'viewRocket',
+    '/play': 'viewPlay',
+    '/backpack': 'viewBackpack',
+    '/leaderboard': 'viewLeaderboard'
+  };
+  Object.keys(map).forEach(function (k) {
+    const el = document.getElementById(map[k]);
+    if (el) el.classList.toggle('hidden', k !== view);
+  });
+  document.querySelectorAll('#topNav a').forEach(function (a) {
+    a.classList.toggle('active', a.dataset.nav === view);
+  });
+  if (view === '/backpack') loadInventory();
+  if (view === '/leaderboard') loadLeaderboard();
+  if (view === '/rocket') initSocket();
+}
+
+document.querySelectorAll('#topNav a').forEach(function (a) {
+  a.onclick = function () { showView(a.dataset.nav); };
+});
+document.getElementById('brandHome').onclick = function () { showView('/'); };
+document.getElementById('bal').onclick = openStarsModal;
+document.getElementById('adminBtn').onclick = function () {
+  if (!state.me || !state.me.is_admin) return alert('Только для админа');
+  openAdmin();
+};
+
+document.getElementById('upPlay').onclick = playUpgrade;
+document.getElementById('rkBetBtn').onclick = rocketBet;
+document.getElementById('rkCashBtn').onclick = rocketCashout;
+document.getElementById('gmPlay').onclick = playMiniGame;
+document.querySelectorAll('#gameTabs button').forEach(function (b) {
+  b.onclick = function () {
+    document.querySelectorAll('#gameTabs button').forEach(function (x) { x.classList.remove('active'); });
+    b.classList.add('active');
+    activeGame = b.dataset.game;
+    renderGameParams();
+  };
+});
+
+renderGameParams();
+
+(async function init() {
+  await refreshMe();
+  await loadCases();
+  await loadLiveDrops();
+  initSocket();
+  setInterval(loadLiveDrops, 10000);
+  if (window.TollyCases3D) TollyCases3D.initAll();
 })();
 </script>
+
+<script src="/js/sfx.js"></script>
+<script src="/js/cases3d.js"></script>
 </body>
 </html>
