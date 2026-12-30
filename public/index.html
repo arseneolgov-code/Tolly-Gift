@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+<title>Tolly Gift</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<style>
+:root{--bg:#0b0b12;--card:#15151f;--accent:#7c5cff;--text:#eaeaf5;--muted:#8b8ba3}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif}
+.app{min-height:100vh;padding-bottom:64px}
+.top{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;position:sticky;top:0;background:rgba(11,11,18,.92);z-index:10}
+.logo{font-size:18px;font-weight:700;color:#7c5cff}
+.bal{font-size:13px;color:var(--muted);font-weight:600}
+.content{padding:12px 16px}
+.bottom{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-around;background:var(--card);padding:10px 0;border-top:1px solid #222}
+.bottom a{font-size:22px;text-decoration:none;opacity:.5;cursor:pointer}
+.bottom a.active{opacity:1}
+.cases-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.case-card{background:var(--card);border-radius:16px;padding:10px;cursor:pointer}
+.case-img{height:110px;border-radius:12px;background:linear-gradient(135deg,#2a1e5c,#5c1e4a);display:flex;align-items:center;justify-content:center;font-size:44px}
+.case-name{margin-top:8px;font-weight:600;font-size:14px}
+.case-price{color:var(--muted);font-size:13px}
+.banners{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
+.banner{padding:16px 8px;border-radius:14px;text-align:center;cursor:pointer;font-weight:600;color:#fff;font-size:13px}
+.banner.rocket{background:linear-gradient(135deg,#ff5c5c,#7c5cff)}
+.banner.play{background:linear-gradient(135deg,#2c7,#5cf)}
+.live-row{display:flex;gap:8px;overflow-x:auto;padding-bottom:8px;margin-bottom:8px}
+.live-chip{white-space:nowrap;background:var(--card);padding:8px 12px;border-radius:999px;font-size:12px}
+.reel-window{position:relative;overflow:hidden;height:160px;background:var(--card);border-radius:16px}
+.reel-track{display:flex;height:100%}
+.reel-item{display:flex;flex-direction:column;align-items:center;justify-content:center;border-right:1px solid #222;padding:8px;min-width:140px}
+.reel-img{width:90px;height:90px;border-radius:12px;background:#222;display:flex;align-items:center;justify-content:center;font-size:30px}
+.reel-marker{position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--accent);z-index:2}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+button{background:var(--accent);color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer;font-size:14px}
+button:disabled{opacity:.5}
+input,select{background:var(--card);color:var(--text);border:1px solid #333;border-radius:8px;padding:8px 12px;font-size:14px}
+.rocket-stage{height:280px;background:var(--card);border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;margin:12px 0}
+.rocket-stage .mult{font-size:56px;font-weight:700;color:var(--accent)}
+.rocket-stage.crashed .mult{color:#ff4444}
+.backpack{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.inv-item{background:var(--card);border-radius:12px;padding:10px}
+.win{color:#2c7;font-weight:600;margin-top:8px}
+.lose{color:#ff4444;font-weight:600;margin-top:8px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top"><span class="logo">Tolly Gift</span><div class="bal" id="bal">...</div></div>
+  <div class="content" id="content">Загрузка...</div>
+  <nav class="bottom" id="nav">
+    <a data-nav="/" class="active">🏠</a>
+    <a data-nav="/rocket">🚀</a>
+    <a data-nav="/play">🎮</a>
+    <a data-nav="/backpack">🎒</a>
+    <a data-nav="/leaderboard">🏆</a>
+  </nav>
+</div>
+<script>
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const initData = tg ? tg.initData : '';
+
+async function api(path, opts) {
+  opts = opts || {};
+  const res = await fetch('/api' + path, {
+    method: opts.method || 'GET',
+    headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': initData },
+    body: opts.body
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'error');
+  return data;
+}
+
+let me = null, currentRoute = '/';
+const contentEl = document.getElementById('content');
+const balEl = document.getElementById('bal');
+
+async function refreshMe() {
+  const d = await api('/me');
+  me = d.user;
+  balEl.textContent = '🪙 ' + me.balance_points;
+}
+function navigate(path) {
+  currentRoute = path;
+  document.querySelectorAll('#nav a').forEach(a => a.className = a.dataset.nav === path ? 'active' : '');
+  render();
+}
+document.getElementById('nav').addEventListener('click', e => {
+  const a = e.target.closest('a'); if (a) navigate(a.dataset.nav);
+});
+
+async function render() {
+  contentEl.innerHTML = '<div style="padding:40px;text-align:center">Загрузка...</div>';
+  if (currentRoute === '/') return renderHome();
+  if (currentRoute === '/rocket') return renderRocket();
+  if (currentRoute === '/play') return renderPlay();
+  if (currentRoute === '/backpack') return renderBackpack();
+  if (currentRoute === '/leaderboard') return renderLeaderboard();
+  if (currentRoute.indexOf('/case/') === 0) return renderCase(currentRoute.slice(6));
+}
+
+async function renderHome() {
+  const r1 = await api('/public/cases');
+  const r2 = await api('/public/live-drops');
+  let dropsHtml = '';
+  for (const d of r2.drops) {
+    let item = '';
+    try { item = JSON.parse(d.result).item; } catch(e) {}
+    dropsHtml += '<div class="live-chip"><b>' + (d.username || 'anon') + '</b> выбил ' + item + '</div>';
+  }
+  let casesHtml = '';
+  for (const c of r1.cases) {
+    casesHtml += '<div class="case-card" onclick="navigate(\'/case/' + c.slug + '\')"><div class="case-img">' + (c.image || '📦') + '</div><div class="case-name">' + c.name + '</div><div class="case-price">🪙 ' + c.price_points + '</div></div>';
+  }
+  contentEl.innerHTML = '<div class="live-row">' + dropsHtml + '</div>' +
+    '<div class="banners"><div class="banner rocket" onclick="navigate(\'/rocket\')">🚀 Rocket</div><div class="banner play" onclick="navigate(\'/play\')">🎮 Play Hub</div><div class="banner play" onclick="navigate(\'/play\')">⚔️ PvP</div></div>' +
+    '<h2>Кейсы</h2><div class="cases-grid">' + casesHtml + '</div>';
+}
+
+let caseAnimating = false;
+async function renderCase(slug) {
+  const data = await api('/cases/' + slug + '/items');
+  caseAnimating = false;
+  contentEl.innerHTML = '<h2>' + data.case.name + '</h2>' +
+    '<div class="reel-window"><div class="reel-track" id="reel"></div><div class="reel-marker"></div></div>' +
+    '<div class="row"><button id="openBtn">Открыть за 🪙 ' + data.case.price_points + '</button></div><div id="resultArea"></div>';
+  document.getElementById('openBtn').onclick = () => openCaseUI(slug);
+}
+async function openCaseUI(slug) {
+  if (caseAnimating) return; caseAnimating = true;
+  document.getElementById('openBtn').disabled = true;
+  document.getElementById('resultArea').innerHTML = '';
+  try {
+    const res = await api('/cases/' + slug + '/open', { method: 'POST', body: '{}' });
+    const reel = document.getElementById('reel');
+    let html = '';
+    for (const it of res.reel) {
+      html += '<div class="reel-item"><div class="reel-img">📦</div><small>' + it.name + '</small></div>';
+    }
+    reel.innerHTML = html;
+    const ITEM_W = 140, WIN_INDEX = 50;
+    const windowW = reel.parentElement.clientWidth;
+    const targetOffset = WIN_INDEX * ITEM_W - (windowW / 2 - ITEM_W / 2) + (Math.random() * 40 - 20);
+    reel.style.transform = 'translateX(0px)';
+    reel.style.transition = 'transform 4s cubic-bezier(0.15,0.85,0.25,1)';
+    requestAnimationFrame(() => requestAnimationFrame(() => { reel.style.transform = 'translateX(-' + targetOffset + 'px)'; }));
+    setTimeout(async () => {
+      caseAnimating = false;
+      await refreshMe();
+      document.getElementById('openBtn').disabled = false;
+      document.getElementById('resultArea').innerHTML = '<div class="win">🎉 Выпал: ' + res.item.name + ' (🪙' + res.item.price_points + ')</div>';
+    }, 4200);
+  } catch (e) { caseAnimating = false; document.getElementById('openBtn').disabled = false; alert(e.message); }
+}
+
+let rocketSocket = null, rocketState = null;
+function renderRocket() {
+  contentEl.innerHTML = '<div class="rocket-stage" id="rocketStage"><div class="mult" id="rocketMult">1.00x</div><div style="font-size:64px">🚀</div></div>' +
+    '<div id="rocketControls"></div><div id="rocketResult"></div>';
+  if (rocketSocket) rocketSocket.disconnect();
+  rocketSocket = io({ auth: { initData } });
+  rocketSocket.on('rocket:state', s => {
+    rocketState = s;
+    const st = document.getElementById('rocketStage');
+    if (st) st.className = 'rocket-stage';
+    if (s.phase === 'waiting') { document.getElementById('rocketMult').textContent = '1.00x'; }
+    updateRocketUI();
+  });
+  rocketSocket.on('rocket:tick', t => { const m = document.getElementById('rocketMult'); if (m) m.textContent = t.multiplier.toFixed(2) + 'x'; });
+  rocketSocket.on('rocket:crash', c => {
+    const st = document.getElementById('rocketStage'); if (st) st.className = 'rocket-stage crashed';
+    document.getElementById('rocketMult').textContent = c.crashPoint.toFixed(2) + 'x';
+    document.getElementById('rocketResult').innerHTML = '<div class="lose">Взрыв на ' + c.crashPoint.toFixed(2) + 'x</div>';
+    updateRocketUI();
+  });
+  rocketSocket.on('rocket:player-cashed', e => {
+    if (e.userId === me.id) document.getElementById('rocketResult').innerHTML = '<div class="win">💰 Забрал ' + e.payout.toFixed(0) + ' на ' + e.mult.toFixed(2) + 'x</div>';
+    refreshMe();
+  });
+  rocketSocket.on('rocket:error', msg => alert(msg));
+  updateRocketUI();
+}
+function updateRocketUI() {
+  const ctrl = document.getElementById('rocketControls');
+  if (!ctrl || !rocketState) return;
+  if (rocketState.phase === 'waiting') {
+    ctrl.innerHTML = '<div class="row"><input id="rocketBet" type="number" value="10" min="1" style="width:100px"/><button id="rocketBetBtn">Поставить</button></div>';
+    document.getElementById('rocketBetBtn').onclick = () => rocketSocket.emit('rocket:bet', { amount: Number(document.getElementById('rocketBet').value) });
+  } else if (rocketState.phase === 'running') {
+    ctrl.innerHTML = '<button id="rocketCashBtn" style="width:100%">Забрать</button>';
+    document.getElementById('rocketCashBtn').onclick = () => rocketSocket.emit('rocket:cashout');
+  } else { ctrl.innerHTML = '<div style="padding:16px;text-align:center;color:#8b8ba3">Ожидание...</div>'; }
+}
+
+function renderPlay() {
+  const games = ['Dice','Plinko','Upgrade','Crafts','Race'];
+  let btns = '';
+  for (const g of games) btns += '<button onclick="selectGame(\'' + g + '\')" class="game-btn">' + g + '</button>';
+  contentEl.innerHTML = '<h2>Play Hub</h2><div class="row" style="margin-bottom:12px">' + btns + '</div><div id="gameArea"></div>';
+  selectGame('Dice');
+}
+window.selectGame = (game) => {
+  const el = document.getElementById('gameArea');
+  if (game === 'Dice') {
+    el.innerHTML = '<div class="row"><input id="diceBet" type="number" value="10" style="width:80px"/><input id="diceTarget" type="number" value="50" min="2" max="98" style="width:80px"/><button id="diceGo">Играть</button></div><div id="diceResult"></div>';
+    document.getElementById('diceGo').onclick = async () => {
+      try { const r = await api('/games/dice', { method: 'POST', body: JSON.stringify({ bet: +document.getElementById('diceBet').value, target: +document.getElementById('diceTarget').value }) });
+        document.getElementById('diceResult').innerHTML = '<div class="' + (r.win ? 'win' : 'lose') + '">Ролл ' + r.roll + ' — ' + (r.win ? '+' + r.payout.toFixed(0) : 'проигрыш') + '</div>';
+        refreshMe(); } catch (e) { alert(e.message); }
+    };
+  }
+  if (game === 'Plinko') {
+    el.innerHTML = '<div class="row"><input id="plinkoBet" type="number" value="10" style="width:80px"/><select id="plinkoRisk"><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select><button id="plinkoGo">Играть</button></div><div id="plinkoResult"></div>';
+    document.getElementById('plinkoGo').onclick = async () => {
+      try { const r = await api('/games/plinko', { method: 'POST', body: JSON.stringify({ bet: +document.getElementById('plinkoBet').value, risk: document.getElementById('plinkoRisk').value }) });
+        document.getElementById('plinkoResult').innerHTML = '<div class="win">x' + r.mult + ' → +' + r.payout.toFixed(0) + '</div>';
+        refreshMe(); } catch (e) { alert(e.message); }
+    };
+  }
+  if (game === 'Upgrade') {
+    el.innerHTML = '<div class="row"><input id="upBet" type="number" value="10" style="width:80px"/><input id="upMult" type="number" value="2" step="0.1" style="width:80px"/><button id="upGo">Играть</button></div><div id="upResult"></div>';
+    document.getElementById('upGo').onclick = async () => {
+      try { const r = await api('/games/upgrade', { method: 'POST', body: JSON.stringify({ bet: +document.getElementById('upBet').value, targetMult: +document.getElementById('upMult').value }) });
+        document.getElementById('upResult').innerHTML = '<div class="' + (r.win ? 'win' : 'lose') + '">' + (r.win ? '+' + r.payout.toFixed(0) : 'проигрыш') + '</div>';
+        refreshMe(); } catch (e) { alert(e.message); }
+    };
+  }
+  if (game === 'Crafts') {
+    el.innerHTML = '<div class="row"><input id="crBet" type="number" value="10" style="width:80px"/><select id="crMode"><option value="safe">Safe x3</option><option value="normal">Normal x5</option><option value="risky">Risky x100</option></select><button id="crGo">Играть</button></div><div id="crResult"></div>';
+    document.getElementById('crGo').onclick = async () => {
+      try { const r = await api('/games/crafts', { method: 'POST', body: JSON.stringify({ bet: +document.getElementById('crBet').value, mode: document.getElementById('crMode').value }) });
+        document.getElementById('crResult').innerHTML = '<div class="' + (r.win ? 'win' : 'lose') + '">' + (r.win ? '+' + r.payout.toFixed(0) : 'проигрыш') + '</div>';
+        refreshMe(); } catch (e) { alert(e.message); }
+    };
+  }
+  if (game === 'Race') {
+    el.innerHTML = '<div class="row"><input id="raceBet" type="number" value="10" style="width:80px"/><select id="raceChar"><option>Ice</option><option>Fire</option><option>Shadow</option><option>Storm</option><option>Leaf</option><option>Bolt</option></select><button id="raceGo">Играть</button></div><div id="raceResult"></div>';
+    document.getElementById('raceGo').onclick = async () => {
+      try { const r = await api('/games/race', { method: 'POST', body: JSON.stringify({ bet: +document.getElementById('raceBet').value, character: document.getElementById('raceChar').value }) });
+        document.getElementById('raceResult').innerHTML = '<div class="' + (r.win ? 'win' : 'lose') + '">Победитель: ' + r.winner + ' — ' + (r.win ? '+' + r.payout.toFixed(0) : 'проигрыш') + '</div>';
+        refreshMe(); } catch (e) { alert(e.message); }
+    };
+  }
+};
+
+async function renderBackpack() {
+  const d = await api('/inventory');
+  if (!d.items.length) { contentEl.innerHTML = '<h2>🎒 Backpack</h2><p style="color:#8b8ba3">Пусто</p>'; return; }
+  let html = '';
+  for (const i of d.items) {
+    html += '<div class="inv-item"><b>' + i.name + '</b><div style="color:#8b8ba3;font-size:12px">' + i.rarity + ' · 🪙' + i.price_points + '</div>' +
+      (i.status === 'owned' ? '<button onclick="sellItem(' + i.id + ')">Продать</button>' : '<small>' + i.status + '</small>') + '</div>';
+  }
+  contentEl.innerHTML = '<h2>🎒 Backpack</h2><div class="backpack">' + html + '</div>';
+}
+window.sellItem = async (id) => {
+  try { await api('/inventory/' + id + '/sell', { method: 'POST' }); await refreshMe(); renderBackpack(); } catch (e) { alert(e.message); }
+};
+
+async function renderLeaderboard() {
+  const d = await api('/leaderboard');
+  let html = '';
+  for (const r of d.rows) html += '<li><b>' + (r.username || 'anon') + '</b> — ' + r.won.toFixed(0) + ' 🪙</li>';
+  contentEl.innerHTML = '<h2>🏆 Leaderboard</h2><ol>' + html + '</ol>';
+}
+
+(async () => {
+  try { await refreshMe(); navigate('/'); }
+  catch (e) { contentEl.innerHTML = '<div style="padding:40px;text-align:center;color:#ff4444">Ошибка: ' + e.message + '</div>'; }
+})();
+</script>
+</body>
+</html>
