@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS free24_withdraw_requests (
   processed_at INTEGER
 );
 `);
+
 try { db.exec("UPDATE cases SET image = '/images/cases/' || slug || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
 try { db.exec("UPDATE case_items SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
 try { db.exec("UPDATE inventory SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
@@ -515,6 +516,7 @@ app.post('/api/games/upgrade-v2', (req, res) => {
     for (const id of itemIds) {
       const it = db.prepare('SELECT * FROM inventory WHERE id = ? AND user_id = ? AND status = ?').get(id, userId, 'owned');
       if (!it) return res.status(400).json({ error: 'item_not_owned' });
+      if (it.locked_reason === 'free24_conditions') return res.status(400).json({ error: 'item_locked_free24' });
       ownedItems.push(it);
       itemsValue += it.price_points || 0;
     }
@@ -877,6 +879,38 @@ if (BOT_TOKEN) {
       const url = PUBLIC_URL + (payload ? '?startapp=' + encodeURIComponent(payload) : '');
       await ctx.reply('Tolly Gift', { reply_markup: { inline_keyboard: [[{ text: 'Открыть Tolly Gift', web_app: { url } }]] } });
     });
+
+    // === FIX: обработчики кнопок одобрения/отклонения Free 24h ===
+    bot.on('callback_query:data', async (ctx) => {
+      try {
+        const data = ctx.callbackQuery.data || '';
+        if (data.startsWith('fw_approve_')) {
+          const reqId = Number(data.slice(11));
+          const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(reqId);
+          if (r && r.status === 'pending') {
+            db.prepare('UPDATE free24_withdraw_requests SET status = ?, processed_at = ? WHERE id = ?').run('approved', now(), reqId);
+            db.prepare("UPDATE inventory SET status = 'withdrawn', locked_reason = NULL WHERE id = ?").run(r.inventory_id);
+            const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id);
+            if (u && bot) { try { await bot.api.sendMessage(u.tg_id, '✅ Заявка на вывод скина «' + r.item_name + '» одобрена. Скин отправлен.'); } catch {} }
+          }
+          await ctx.answerCallbackQuery({ text: 'Одобрено' });
+          try { await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } }); } catch {}
+        } else if (data.startsWith('fw_reject_')) {
+          const reqId = Number(data.slice(10));
+          const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(reqId);
+          if (r && r.status === 'pending') {
+            db.prepare('UPDATE free24_withdraw_requests SET status = ?, processed_at = ? WHERE id = ?').run('rejected', now(), reqId);
+            const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id);
+            if (u && bot) { try { await bot.api.sendMessage(u.tg_id, '❌ Заявка на вывод скина «' + r.item_name + '» отклонена.'); } catch {} }
+          }
+          await ctx.answerCallbackQuery({ text: 'Отклонено' });
+          try { await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } }); } catch {}
+        } else {
+          await ctx.answerCallbackQuery();
+        }
+      } catch(e) { console.error('[cb]', e.message); try { await ctx.answerCallbackQuery({ text: 'Ошибка' }); } catch {} }
+    });
+
     bot.on('pre_checkout_query', async (ctx) => { try { await ctx.answerPreCheckoutQuery(true); } catch (e) {} });
     bot.on('message:successful_payment', async (ctx) => {
       try {
@@ -1045,20 +1079,169 @@ app.delete('/api/admin/author-code/:id', authAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+// === FIX: код автора — смена раз в 30 дней ===
 app.post('/api/author-code/redeem', authUser, (req, res) => {
   const code = String(req.body.code || '').trim().toUpperCase();
   if (!code) return res.status(400).json({ error: 'empty' });
   const ac = db.prepare('SELECT * FROM author_codes WHERE code = ?').get(code);
   if (!ac) return res.status(404).json({ error: 'not_found' });
-  const me = db.prepare('SELECT author_id FROM users WHERE id = ?').get(req.user.id);
-  if (me.author_id) return res.status(400).json({ error: 'already_set' });
   if (ac.owner_user_id === req.user.id) return res.status(400).json({ error: 'self_code' });
-  db.prepare('UPDATE users SET author_id = ? WHERE id = ?').run(ac.owner_user_id, req.user.id);
+
+  const me = db.prepare('SELECT author_id, author_code_changed_at FROM users WHERE id = ?').get(req.user.id);
+  const nowSec = now();
+  const DAY30 = 30 * 86400;
+  if (me.author_id && me.author_code_changed_at && (nowSec - me.author_code_changed_at) < DAY30) {
+    return res.status(400).json({
+      error: 'cooldown',
+      wait: DAY30 - (nowSec - me.author_code_changed_at),
+      nextAt: me.author_code_changed_at + DAY30
+    });
+  }
+  db.prepare('UPDATE users SET author_id = ?, author_code_changed_at = ? WHERE id = ?').run(ac.owner_user_id, nowSec, req.user.id);
   res.json({ ok: true, author_id: ac.owner_user_id });
 });
 
+// ============================================================
+// FREE 24h — статус, подписка, вывод скинов
+// ============================================================
+
+app.get('/api/free24/status', authUser, (req, res) => {
+  const userId = req.user.id;
+  const u = db.prepare('SELECT last_free24_at FROM users WHERE id = ?').get(userId);
+  const nowSec = now();
+  const last = (u && u.last_free24_at) || 0;
+  const wait = last ? Math.max(0, 86400 - (nowSec - last)) : 0;
+  const refsCount = db.prepare('SELECT COUNT(*) c FROM users WHERE ref_by = ?').get(userId).c;
+  const subscribed = !!getSetting('free24_subscribed_' + userId);
+  const lockedItems = db.prepare("SELECT id, item_id, name, rarity, price_points, price_stars, image FROM inventory WHERE user_id = ? AND locked_reason = 'free24_conditions' AND status = 'owned'").all(userId);
+  const pendingRequests = db.prepare("SELECT COUNT(*) c FROM free24_withdraw_requests WHERE user_id = ? AND status = 'pending'").get(userId).c;
+  res.json({
+    cooldown: { wait, nextAt: last ? last + 86400 : 0, last },
+    conditions: {
+      channel: { handle: FREE24_CHANNEL, subscribed },
+      refs: { required: FREE24_REFS, have: refsCount, ok: refsCount >= FREE24_REFS }
+    },
+    lockedItems,
+    pendingRequests
+  });
+});
+
+app.post('/api/free24/verify-subscription', authUser, async (req, res) => {
+  try {
+    if (DEV_TG_ID && req.user.tg_id === DEV_TG_ID) {
+      setSetting('free24_subscribed_' + req.user.id, '1');
+      return res.json({ ok: true, status: 'member', dev: true });
+    }
+    if (!bot) return res.status(400).json({ error: 'bot_not_configured' });
+    const member = await bot.api.getChatMember(FREE24_CHANNEL, req.user.tg_id);
+    const ok = ['creator', 'administrator', 'member'].includes(member.status);
+    if (ok) setSetting('free24_subscribed_' + req.user.id, '1');
+    else setSetting('free24_subscribed_' + req.user.id, null);
+    res.json({ ok, status: member.status });
+  } catch(e) { res.status(400).json({ error: e.message }); }
+});
+
+app.get('/api/free24/my-requests', authUser, (req, res) => {
+  const rows = db.prepare('SELECT * FROM free24_withdraw_requests WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(req.user.id);
+  res.json({ rows });
+});
+
+app.post('/api/free24/request-withdraw', authUser, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const invId = Number(req.body.inventoryId);
+    const inv = db.prepare("SELECT * FROM inventory WHERE id = ? AND user_id = ? AND status = 'owned' AND locked_reason = 'free24_conditions'").get(invId, userId);
+    if (!inv) return res.status(400).json({ error: 'not_locked_item' });
+
+    const isDev = DEV_TG_ID && req.user.tg_id === DEV_TG_ID;
+
+    let subscribed = false;
+    if (isDev) {
+      subscribed = true;
+    } else if (bot) {
+      try {
+        const member = await bot.api.getChatMember(FREE24_CHANNEL, req.user.tg_id);
+        subscribed = ['creator', 'administrator', 'member'].includes(member.status);
+      } catch(e) {
+        return res.status(400).json({ error: 'cannot_verify_subscription', message: e.message });
+      }
+    }
+    if (!subscribed) return res.status(400).json({ error: 'not_subscribed', channel: FREE24_CHANNEL });
+
+    const refsCount = isDev ? FREE24_REFS : db.prepare('SELECT COUNT(*) c FROM users WHERE ref_by = ?').get(userId).c;
+    if (refsCount < FREE24_REFS) return res.status(400).json({ error: 'not_enough_refs', have: refsCount, required: FREE24_REFS });
+
+    const existing = db.prepare("SELECT id FROM free24_withdraw_requests WHERE inventory_id = ? AND status = 'pending'").get(invId);
+    if (existing) return res.status(400).json({ error: 'already_requested' });
+
+    const info = db.prepare('INSERT INTO free24_withdraw_requests (user_id, inventory_id, item_name, rarity, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(userId, invId, inv.name, inv.rarity, 'pending', now());
+    const reqId = info.lastInsertRowid;
+
+    try {
+      const refs = db.prepare('SELECT tg_id, username, first_name FROM users WHERE ref_by = ?').all(userId);
+      const refsList = refs.length ? refs.map(r => '• ' + (r.username ? '@' + r.username : (r.first_name || '—')) + ' (tg_id: ' + r.tg_id + ')').join('\n') : '(нет)';
+      const uname = req.user.username ? '@' + req.user.username : (req.user.first_name || '—') + ' (tg_id: ' + req.user.tg_id + ')';
+      const msg =
+        '📥 Заявка на вывод Free 24h\n\n' +
+        '👤 Юзер: ' + uname + '\n' +
+        '🎁 Скин: ' + inv.name + ' (' + inv.rarity + ')\n' +
+        '💰 Цена: ' + (inv.price_points || 0) + ' pts\n' +
+        '✅ Подписка на ' + FREE24_CHANNEL + ': подтверждена\n' +
+        '👥 Рефов: ' + refsCount + ' / ' + FREE24_REFS + '\n\n' +
+        'Список рефов (проверь NFT в их профилях TG):\n' + refsList + '\n\n' +
+        'Заявка #' + reqId + '\n' +
+        'Подари скин с своего аккаунта → потом нажми ✅ Одобрить.';
+      if (bot && FREE24_ADMIN_TG) {
+        await bot.api.sendMessage(FREE24_ADMIN_TG, msg, {
+          reply_markup: { inline_keyboard: [[
+            { text: '✅ Одобрить (скин подарен)', callback_data: 'fw_approve_' + reqId },
+            { text: '❌ Отклонить', callback_data: 'fw_reject_' + reqId }
+          ]] }
+        });
+      }
+    } catch(e) { console.error('[free24 notify admin]', e.message); }
+
+    res.json({ ok: true, requestId: reqId });
+  } catch(e) { res.status(400).json({ error: e.message }); }
+});
+
+app.get('/api/admin/free24-requests', adminOnly, (req, res) => {
+  const status = req.query.status || '';
+  let rows;
+  if (status) rows = db.prepare('SELECT r.*, u.username, u.tg_id FROM free24_withdraw_requests r LEFT JOIN users u ON u.id = r.user_id WHERE r.status = ? ORDER BY r.id DESC LIMIT 200').all(status);
+  else rows = db.prepare('SELECT r.*, u.username, u.tg_id FROM free24_withdraw_requests r LEFT JOIN users u ON u.id = r.user_id ORDER BY r.id DESC LIMIT 200').all();
+  res.json({ rows });
+});
+
+app.post('/api/admin/free24/approve', adminOnly, async (req, res) => {
+  const { requestId } = req.body;
+  const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(requestId);
+  if (!r || r.status !== 'pending') return res.status(400).json({ error: 'not_pending' });
+  db.prepare('UPDATE free24_withdraw_requests SET status = ?, admin_id = ?, processed_at = ? WHERE id = ?').run('approved', req.user.id, now(), requestId);
+  db.prepare("UPDATE inventory SET status = 'withdrawn', locked_reason = NULL WHERE id = ?").run(r.inventory_id);
+  try {
+    const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id);
+    if (bot && u) await bot.api.sendMessage(u.tg_id, '✅ Заявка на вывод скина «' + r.item_name + '» одобрена. Скин отправлен.');
+  } catch(e) {}
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/free24/reject', adminOnly, async (req, res) => {
+  const { requestId, note } = req.body;
+  const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(requestId);
+  if (!r || r.status !== 'pending') return res.status(400).json({ error: 'not_pending' });
+  db.prepare('UPDATE free24_withdraw_requests SET status = ?, admin_id = ?, note = ?, processed_at = ? WHERE id = ?').run('rejected', req.user.id, note || null, now(), requestId);
+  try {
+    const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id);
+    if (bot && u) await bot.api.sendMessage(u.tg_id, '❌ Заявка на вывод скина «' + r.item_name + '» отклонена.' + (note ? '\nПричина: ' + note : ''));
+  } catch(e) {}
+  res.json({ ok: true });
+});
+
+// catch-all — ПОСЛЕДНИМ
 app.get('*', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-console.log('[patch] FULL SERVER + SYNC + DEV MODE + UPGRADE-V2 loaded');
+console.log('[patch] FULL SERVER + SYNC + DEV MODE + UPGRADE-V2 + FREE24 loaded');
