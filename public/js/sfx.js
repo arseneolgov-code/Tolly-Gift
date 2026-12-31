@@ -68,16 +68,18 @@
       });
     },
     rare: function () {
-      // мощный бас + арпеджио
       tone(80, 0.9, 'sawtooth', 0.22);
       tone(55, 1.1, 'sine', 0.25);
       [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98].forEach(function (f, i) {
         tone(f, 0.45, 'triangle', 0.16, 0.12 + i * 0.07);
       });
       noise(0.6, 0.15);
+    },
+    lose: function () {
+      tone(220, 0.3, 'sawtooth', 0.05);
+      setTimeout(function () { tone(150, 0.4, 'sawtooth', 0.05); }, 200);
     }
   };
 
-  // Разблокировка AudioContext по первому тапу/клику
   document.addEventListener('pointerdown', function () { init(); }, { once: true });
 })();
