@@ -11,6 +11,9 @@ const BOT_TOKEN = process.env.BOT_TOKEN || '';
 const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:8080').replace(/\/$/, '');
 const PORT = Number(process.env.PORT || 8080);
 const ADMIN_IDS = new Set((process.env.ADMIN_IDS || '').split(',').filter(Boolean).map(Number));
+const FREE24_CHANNEL = process.env.FREE24_CHANNEL || '@TollyWorlds';
+const FREE24_REFS = Number(process.env.FREE24_REFS || 3);
+const FREE24_ADMIN_TG = Number(process.env.FREE24_ADMIN_TG || 0) || Array.from(ADMIN_IDS)[0] || 0;
 const DEV_USER = null;
 const DEV_TG_ID = Number(process.env.DEV_TG_ID || 0);
 const START_BAL_POINTS = Number(process.env.START_BALANCE || 1000);
@@ -85,7 +88,24 @@ try { db.exec('ALTER TABLE case_items ADD COLUMN price_stars INTEGER NOT NULL DE
 try { db.exec('ALTER TABLE case_items ADD COLUMN image TEXT'); } catch {}
 try { db.exec('ALTER TABLE inventory ADD COLUMN price_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE inventory ADD COLUMN image TEXT'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN last_free24_at INTEGER NOT NULL DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN author_code_changed_at INTEGER NOT NULL DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE inventory ADD COLUMN locked_reason TEXT'); } catch {}
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS free24_withdraw_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  inventory_id INTEGER NOT NULL,
+  item_name TEXT,
+  rarity TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  admin_id INTEGER,
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  processed_at INTEGER
+);
+`);
 try { db.exec("UPDATE cases SET image = '/images/cases/' || slug || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
 try { db.exec("UPDATE case_items SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
 try { db.exec("UPDATE inventory SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
@@ -237,6 +257,18 @@ function openCase(userId, slug, currency) {
   let items = db.prepare('SELECT * FROM case_items WHERE case_id = ?').all(c.id);
   if (!items.length) throw new Error('empty_case');
 
+  if (slug === 'free24') {
+    const u = db.prepare('SELECT last_free24_at FROM users WHERE id = ?').get(userId);
+    const nowSec = now();
+    const last = (u && u.last_free24_at) || 0;
+    if (last && nowSec - last < 86400) {
+      const err = new Error('free24_cooldown');
+      err.wait = 86400 - (nowSec - last);
+      err.nextAt = last + 86400;
+      throw err;
+    }
+  }
+
   const rig = db.prepare('SELECT * FROM case_rigs WHERE case_id = ? AND active = 1 AND (user_id = ? OR user_id IS NULL OR user_id = 0) ORDER BY user_id DESC LIMIT 1').get(c.id, userId);
   let win = null;
   if (rig) {
@@ -261,10 +293,16 @@ function openCase(userId, slug, currency) {
   const reel = [];
   for (let i = 0; i < 60; i++) reel.push(i === 50 ? win : items[Math.floor(Math.random() * items.length)]);
 
-  db.prepare('INSERT INTO inventory (user_id, item_id, name, rarity, price_points, price_stars, image, acquired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, win.id, win.name, win.rarity, win.price_points, win.price_stars || 0, win.image || '/images/items/' + win.rarity + '.png', now());
+  const lockedReason = slug === 'free24' ? 'free24_conditions' : null;
+  db.prepare('INSERT INTO inventory (user_id, item_id, name, rarity, price_points, price_stars, image, status, locked_reason, acquired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(userId, win.id, win.name, win.rarity, win.price_points, win.price_stars || 0, win.image || '/images/items/' + win.rarity + '.png', 'owned', lockedReason, now());
+
+  if (slug === 'free24') {
+    db.prepare('UPDATE users SET last_free24_at = ? WHERE id = ?').run(now(), userId);
+  }
+
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'case', price, currency, 0, 0, JSON.stringify({ slug, item: win.name, rarity: win.rarity, image: win.image }), seed, seedHash, clientSeed, nonce, now());
+    .run(userId, 'case', price, currency, 0, 0, JSON.stringify({ slug, item: win.name, rarity: win.rarity, image: win.image, locked: !!lockedReason }), seed, seedHash, clientSeed, nonce, now());
 
   try {
     const uname = db.prepare('SELECT username FROM users WHERE id = ?').get(userId);
@@ -272,7 +310,7 @@ function openCase(userId, slug, currency) {
   } catch(e) {}
 
   const isRareAnim = (win.rarity === 'mythic' || win.rarity === 'legendary') || Math.random() < 0.01;
-  return { item: win, reel, rollIndex: 50, serverSeed: seed, serverSeedHash: seedHash, rareAnim: isRareAnim };
+  return { item: win, reel, rollIndex: 50, serverSeed: seed, serverSeedHash: seedHash, rareAnim: isRareAnim, locked: !!lockedReason };
 }
 
 function playDice(userId, currency, bet, target) {
@@ -444,7 +482,10 @@ app.get('/api/cases/:slug/items', (req, res) => {
 });
 app.post('/api/cases/:slug/open', (req, res) => {
   try { res.json(openCase(req.user.id, req.params.slug, req.body.currency)); }
-  catch (e) { res.status(400).json({ error: e.message }); }
+  catch (e) {
+    if (e.message === 'free24_cooldown') return res.status(429).json({ error: 'free24_cooldown', wait: e.wait, nextAt: e.nextAt });
+    res.status(400).json({ error: e.message });
+  }
 });
 
 app.post('/api/games/dice', (req, res) => { try { res.json(playDice(req.user.id, req.body.currency, +req.body.bet, +req.body.target)); } catch (e) { res.status(400).json({ error: e.message }); } });
@@ -513,6 +554,7 @@ app.get('/api/inventory', (req, res) => {
 app.post('/api/inventory/:id/sell', (req, res) => {
   const item = db.prepare('SELECT * FROM inventory WHERE id = ? AND user_id = ? AND status = ?').get(req.params.id, req.user.id, 'owned');
   if (!item) return res.status(404).json({ error: 'not_found' });
+  if (item.locked_reason === 'free24_conditions') return res.status(400).json({ error: 'item_locked_free24' });
   db.prepare('UPDATE inventory SET status = ? WHERE id = ?').run('sold', item.id);
   const currency = req.body.currency === 'stars' ? 'stars' : 'points';
   const amt = currency === 'stars' ? (item.price_stars || 0) : item.price_points;
