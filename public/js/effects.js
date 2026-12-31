@@ -1,4 +1,4 @@
-/* Tolly Gift — effects.js v5 (FINAL)
+/* Tolly Gift — effects.js v5 (FINAL with fixes)
    SFX + sync + games + profile tabs + Daily + Wheel + Battle + Contract */
 (function() {
   'use strict';
@@ -12,7 +12,7 @@
   let rocketState = null;
   let currentGame = 'dice';
 
-  window.TollySFX = (function() {
+  window.TollySFX = window.TollySFX || (function() {
     let ctx = null;
     function ac() {
       if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) { ctx = null; } }
@@ -51,6 +51,7 @@
     wrapped.__wrapped = true;
     window.updateBalanceUI = wrapped;
   }
+
   function restoreCache() {
     try {
       const raw = localStorage.getItem(LS_ME);
@@ -111,6 +112,8 @@
         if (!data || typeof state === 'undefined' || !state || !state.me) return;
         if (data.stars != null) state.me.balance_stars = data.stars;
         if (data.points != null) state.me.balance_points = data.points;
+        if (data.balance_stars != null) state.me.balance_stars = data.balance_stars;
+        if (data.balance_points != null) state.me.balance_points = data.balance_points;
         try { localStorage.setItem(LS_ME, JSON.stringify(state.me)); } catch(e) {}
         try { updateBalanceUI(); } catch(e) {}
       });
@@ -142,6 +145,8 @@
   }
 
   function renderGameParams(game) {
+    const activeTab = document.querySelector('#gameTabs button.active');
+    if (activeTab && activeTab.dataset.game) game = activeTab.dataset.game;
     currentGame = game || currentGame;
     const paramsEl = document.getElementById('gmParams');
     const playBtn = document.getElementById('gmPlay');
@@ -150,11 +155,12 @@
     if (!paramsEl) return;
     if (playBtn) { playBtn.style.display = ''; playBtn.disabled = false; }
     const st = 'style="width:70px;background:#05090f;border:1px solid var(--border);color:#fff;border-radius:9px;padding:8px 10px;font-size:12px"';
-    if (currentGame === 'dice') paramsEl.innerHTML = '<input id="diceTarget" type="number" min="2" max="98" value="50" ' + st + ' /> <span class="small">шанс &lt; target (2–98)</span>';
-    else if (currentGame === 'plinko') paramsEl.innerHTML = '<select id="plinkoRisk" ' + st + '><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select>';
-    else if (currentGame === 'mines') paramsEl.innerHTML = '<input id="minesCount" type="number" min="3" max="24" value="3" ' + st + ' /> <span class="small">мин (3–24)</span>';
-    else if (currentGame === 'crafts') paramsEl.innerHTML = '<select id="craftsMode" ' + st + '><option value="safe">Safe ×3</option><option value="normal" selected>Normal ×5</option><option value="risky">Risky ×100</option></select> <input id="craftsSlot" type="number" min="0" max="8" value="4" ' + st + ' /> <span class="small">слот 0–8</span>';
-    else if (currentGame === 'race') paramsEl.innerHTML = '<select id="raceChar" ' + st + '><option>Ice</option><option>Fire</option><option>Shadow</option><option>Storm</option><option>Leaf</option><option>Bolt</option></select>';
+    if (currentGame === 'dice') paramsEl.innerHTML = '<input id="gmTarget" type="number" min="2" max="98" value="50" ' + st + ' /> <span class="small">шанс &lt; target (2–98)</span>';
+    else if (currentGame === 'plinko') paramsEl.innerHTML = '<select id="gmRisk" ' + st + '><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select>';
+    else if (currentGame === 'mines') paramsEl.innerHTML = '<input id="gmMines" type="number" min="3" max="24" value="3" ' + st + ' /> <span class="small">мин (3–24)</span>';
+    else if (currentGame === 'crafts') paramsEl.innerHTML = '<select id="gmMode" ' + st + '><option value="safe">Safe ×3</option><option value="normal" selected>Normal ×5</option><option value="risky">Risky ×100</option></select> <input id="gmSlot" type="number" min="0" max="8" value="4" ' + st + ' /> <span class="small">слот 0–8</span>';
+    else if (currentGame === 'race') paramsEl.innerHTML = '<select id="gmChar" ' + st + '><option>Ice</option><option>Fire</option><option>Shadow</option><option>Storm</option><option>Leaf</option><option>Bolt</option></select>';
+    else if (currentGame === 'upgrade') paramsEl.innerHTML = 'Множитель: <input id="gmMult" type="number" min="1.1" max="100" step="0.1" value="2" ' + st + ' />';
   }
 
   function showResult(html, win) {
@@ -173,7 +179,7 @@
 
   async function playDice() {
     const { bet, currency } = getBet();
-    const target = Number((document.getElementById('diceTarget') || {}).value || 50);
+    const target = Number(((document.getElementById('diceTarget') || document.getElementById('gmTarget') || {}).value) || 50);
     if (bet < 1) return showError({ message: 'Введи ставку' });
     if (target < 2 || target > 98) return showError({ message: 'Target 2–98' });
     try {
@@ -184,7 +190,7 @@
   }
   async function playPlinko() {
     const { bet, currency } = getBet();
-    const risk = (document.getElementById('plinkoRisk') || {}).value || 'easy';
+    const risk = ((document.getElementById('plinkoRisk') || document.getElementById('gmRisk') || {}).value) || 'easy';
     if (bet < 1) return showError({ message: 'Введи ставку' });
     try {
       const d = await api('/api/games/plinko', 'POST', { bet, currency, risk });
@@ -194,8 +200,8 @@
   }
   async function playCrafts() {
     const { bet, currency } = getBet();
-    const mode = (document.getElementById('craftsMode') || {}).value || 'normal';
-    const slot = Number((document.getElementById('craftsSlot') || {}).value || 0);
+    const mode = ((document.getElementById('craftsMode') || document.getElementById('gmMode') || {}).value) || 'normal';
+    const slot = Number(((document.getElementById('craftsSlot') || document.getElementById('gmSlot') || {}).value) || 0);
     if (bet < 1) return showError({ message: 'Введи ставку' });
     try {
       const d = await api('/api/games/crafts', 'POST', { bet, currency, mode, slot });
@@ -203,9 +209,22 @@
       try { refreshMe(); } catch(e) {}
     } catch(e) { showError(e); }
   }
+  async function playUpgradeMini() {
+    const { bet, currency } = getBet();
+    const targetMult = Number(((document.getElementById('gmMult') || {}).value) || 2);
+    if (bet < 1) return showError({ message: 'Введи ставку' });
+    if (targetMult < 1.1 || targetMult > 100) return showError({ message: 'Множитель 1.1–100' });
+    try {
+      const d = await api('/api/games/upgrade', 'POST', { bet, currency, targetMult });
+      showResult(d.win
+        ? '✅ Выигрыш ×' + Number(d.multiplier).toFixed(2) + ' → +' + Number(d.payout).toFixed(2)
+        : '❌ Промах (шанс ' + (d.chance * 100).toFixed(1) + '%)', d.win);
+      try { refreshMe(); } catch(e) {}
+    } catch(e) { showError(e); }
+  }
   async function playRace() {
     const { bet, currency } = getBet();
-    const character = (document.getElementById('raceChar') || {}).value || 'Ice';
+    const character = ((document.getElementById('raceChar') || document.getElementById('gmChar') || {}).value) || 'Ice';
     if (bet < 1) return showError({ message: 'Введи ставку' });
     try {
       const d = await api('/api/games/race', 'POST', { bet, currency, character });
@@ -215,7 +234,7 @@
   }
   async function startMines() {
     const { bet, currency } = getBet();
-    const mines = Number((document.getElementById('minesCount') || {}).value || 3);
+    const mines = Number(((document.getElementById('minesCount') || document.getElementById('gmMines') || {}).value) || 3);
     if (bet < 1) return showError({ message: 'Введи ставку' });
     if (mines < 3 || mines > 24) return showError({ message: 'Мин 3–24' });
     try {
@@ -358,11 +377,14 @@
     const playBtn = document.getElementById('gmPlay');
     if (!playBtn) return;
     playBtn.onclick = function() {
+      const activeTab = document.querySelector('#gameTabs button.active');
+      if (activeTab && activeTab.dataset.game) currentGame = activeTab.dataset.game;
       if (currentGame === 'dice') playDice();
       else if (currentGame === 'plinko') playPlinko();
       else if (currentGame === 'mines') startMines();
       else if (currentGame === 'crafts') playCrafts();
       else if (currentGame === 'race') playRace();
+      else if (currentGame === 'upgrade') playUpgradeMini();
     };
   }
 
@@ -374,8 +396,8 @@
 
   function enhanceProfileModal() {
     const body = document.getElementById('profileBody');
-    if (!body || body.__enhanced) return;
-    body.__enhanced = true;
+    if (!body) return;
+    if (body.querySelector('#pfTabs')) return;
     const wrap = document.createElement('div');
     wrap.innerHTML =
       '<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px">' +
@@ -680,6 +702,7 @@
 
   window.startRocket = startRocket;
   window.cashoutRocket = cashoutRocket;
+  window.enhanceProfileModalNow = enhanceProfileModal;
 
   (function init() {
     var attempts = 0;
@@ -696,6 +719,7 @@
     var iv2 = setInterval(function() {
       if (document.getElementById('gmPlay')) {
         try { wirePlayButton(); } catch(e) {}
+        try { renderGameParams(); } catch(e) {}
         clearInterval(iv2);
       }
     }, 500);
