@@ -1,10 +1,11 @@
 /* ================================================================
-   Tolly Gift — effects.js v2 (additive, no init conflict)
+   Tolly Gift — effects.js v4 (FINAL)
+   SFX + sync + games + profile tabs + Free24
    ================================================================ */
 (function() {
   'use strict';
-  if (window.__tollyEffectsV2) return;
-  window.__tollyEffectsV2 = true;
+  if (window.__tollyEffectsV4) return;
+  window.__tollyEffectsV4 = true;
 
   const LS_ME = 'tolly_me_v2';
   let socket = null;
@@ -13,7 +14,7 @@
   let rocketState = null;
   let currentGame = 'dice';
 
-  /* ---------------- SFX (WebAudio, без файлов) ---------------- */
+  /* ---------------- SFX ---------------- */
   window.TollySFX = (function() {
     let ctx = null;
     function ac() {
@@ -92,7 +93,6 @@
       socket.on('disconnect', function(r) { console.log('[socket] disconnected:', r); });
       socket.on('connect_error', function(e) { console.warn('[socket] connect_error:', e.message); });
 
-      // ---- Rocket (всё через сокет, как в бэкенде) ----
       socket.on('rocket:state', function(d) {
         rocketState = d || {};
         renderRocketState(d);
@@ -110,14 +110,6 @@
         rocketState = { phase: 'crashed' };
         try { refreshMe(); } catch(e) {}
       });
-      socket.on('rocket:player-joined', function(d) {
-        if (!d) return;
-        console.log('[rocket] joined:', d.username, d.amount);
-      });
-      socket.on('rocket:player-cashed', function(d) {
-        if (!d) return;
-        console.log('[rocket] cashed:', d.userId, 'x' + d.mult, '+' + d.payout);
-      });
       socket.on('rocket:error', function(code) {
         const map = {
           waiting_phase: 'Ставки только в фазе ожидания',
@@ -129,10 +121,23 @@
         if (st) st.innerHTML = '<span class="lose">' + (map[code] || code) + '</span>';
       });
 
-      // ---- Live-дропы (если бэк начнёт эмитить) ----
       socket.on('live:drop', function() { try { loadLiveDrops(); } catch(e) {} });
+      socket.on('stats', function(st) {
+        if (!st) return;
+        if (st.cases != null) { const el = document.getElementById('statCases'); if (el) el.textContent = st.cases; }
+        if (st.drops != null) { const el = document.getElementById('statDrops'); if (el) el.textContent = st.drops; }
+        if (st.players != null) { const el = document.getElementById('statPlayers'); if (el) el.textContent = st.players; }
+        if (st.online != null) {
+          document.querySelectorAll('.stat').forEach(el => {
+            const lbl = el.querySelector('.lbl');
+            if (lbl && lbl.textContent.trim().toLowerCase() === 'онлайн') {
+              const val = el.querySelector('.val');
+              if (val) val.innerHTML = '<span class="pulse-dot"></span>' + st.online;
+            }
+          });
+        }
+      });
 
-      // ---- Обновление баланса (если бэк начнёт эмитить) ----
       socket.on('balance:update', function(data) {
         if (!data || typeof state === 'undefined' || !state || !state.me) return;
         if (data.stars != null) state.me.balance_stars = data.stars;
@@ -149,7 +154,7 @@
     } catch(e) { console.warn('[socket] init:', e); }
   }
 
-  /* ---------------- Game UI: переопределяем renderGameParams ---------------- */
+  /* ---------------- renderGameParams ---------------- */
   function renderGameParams(game) {
     currentGame = game || currentGame;
     const paramsEl = document.getElementById('gmParams');
@@ -327,7 +332,7 @@
     } catch(e) { showError(e); }
   }
 
-  /* ---------------- Rocket (сокет) ---------------- */
+  /* ---------------- Rocket ---------------- */
   function renderRocketState(d) {
     if (!d) return;
     const st = document.getElementById('rkStatus');
@@ -363,7 +368,7 @@
     if (st) st.innerHTML = '<span class="win">Забираем...</span>';
   }
 
-  /* ---------------- Backpack / Leaderboard ---------------- */
+  /* ---------------- Backpack (с поддержкой locked) ---------------- */
   async function loadBackpack() {
     const box = document.getElementById('invList');
     if (!box) return;
@@ -378,16 +383,39 @@
       box.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px">' +
         items.map(function(it) {
           const r = String(it.rarity || 'common').toLowerCase();
-          return '<div class="cc-item ' + r + '" style="padding:8px">' +
+          const locked = it.locked_reason === 'free24_conditions';
+          return '<div class="cc-item ' + r + '" style="padding:8px;' + (locked ? 'opacity:.85;position:relative' : '') + '">' +
+            (locked ? '<div style="position:absolute;top:4px;right:4px;background:rgba(255,184,0,.95);color:#1a0d00;border-radius:6px;padding:2px 6px;font-size:9px;font-weight:900;z-index:2">🔒 FREE24</div>' : '') +
             '<div class="cc-pic" style="height:96px">' + skinHtml(it, null, null) + '</div>' +
             '<b>' + esc(it.name) + '</b>' +
             '<small>' + esc(r) + ' · ' + (it.price_points || 0) + ' pts</small>' +
+            (locked ? '<button class="btn-orange" style="width:100%;padding:6px;font-size:10px;margin-top:6px" onclick="requestWithdraw(' + it.id + ')">Вывести</button>' : '') +
           '</div>';
         }).join('') + '</div>';
     } catch(e) {
       box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>';
     }
   }
+
+  window.requestWithdraw = async function(invId) {
+    if (!confirm('Подать заявку на вывод скина? Админ проверит условия и подарит скин в Telegram.')) return;
+    try {
+      const d = await api('/api/free24/request-withdraw', 'POST', { inventoryId: invId });
+      alert('✅ Заявка #' + d.requestId + ' отправлена админу. Жди.');
+      try { loadBackpack(); } catch(e) {}
+    } catch(e) {
+      const map = {
+        not_subscribed: '❌ Ты не подписан на канал @TollyWorlds',
+        not_enough_refs: '❌ Не хватает приглашённых (нужно 3)',
+        already_requested: '⏳ Заявка уже подана, жди',
+        not_locked_item: '❌ Этот скин не заблокирован',
+        cannot_verify_subscription: '❌ Не удалось проверить подписку. Убедись что бот — админ канала.'
+      };
+      alert(map[e.message] || ('Ошибка: ' + e.message));
+    }
+  };
+
+  /* ---------------- Leaderboard ---------------- */
   async function loadLeaderboard() {
     const box = document.getElementById('lbList');
     if (!box) return;
@@ -408,11 +436,11 @@
     }
   }
 
-  /* ---------------- Пробрасываем renderGameParams на window ---------------- */
-  // Только если твоя версия не глобальная. Если глобальная — перезаписываем (наша корректнее для бэка).
+  /* ---------------- Проброс renderGameParams ---------------- */
   window.renderGameParams = renderGameParams;
+  window.loadBackpack = loadBackpack;
+  window.loadLeaderboard = loadLeaderboard;
 
-  // Точка входа в игру — перехватываем клик по #gmPlay (через assign, чтобы избежать дублей)
   function wirePlayButton() {
     const playBtn = document.getElementById('gmPlay');
     if (!playBtn) return;
@@ -425,19 +453,291 @@
     };
   }
 
-  // ---------------- Init ----------------
+  /* ============================================================
+     ПРОФИЛЬ: вкладки Промокод / Код автора / Free 24h
+     ============================================================ */
+  function enhanceProfileModal() {
+    const body = document.getElementById('profileBody');
+    if (!body || body.__enhanced) return;
+    body.__enhanced = true;
+
+    const wrap = document.createElement('div');
+    wrap.innerHTML =
+      '<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px">' +
+        '<div style="display:flex;gap:6px;margin-bottom:12px" id="pfTabs">' +
+          '<button data-tab="promo" class="dep-tab active" style="flex:1">Промокод</button>' +
+          '<button data-tab="author" class="dep-tab" style="flex:1">Код автора</button>' +
+          '<button data-tab="free24" class="dep-tab" style="flex:1">Free 24h</button>' +
+        '</div>' +
+        '<div id="pfTabBody"></div>' +
+      '</div>';
+    body.appendChild(wrap);
+
+    const tabs = wrap.querySelectorAll('#pfTabs button');
+    tabs.forEach(function(t) {
+      t.onclick = function() {
+        tabs.forEach(function(x) { x.classList.remove('active'); });
+        t.classList.add('active');
+        renderProfileTab(t.dataset.tab);
+      };
+    });
+    renderProfileTab('promo');
+  }
+
+  function renderProfileTab(tab) {
+    const box = document.getElementById('pfTabBody');
+    if (!box) return;
+    if (tab === 'promo') {
+      box.innerHTML =
+        '<label class="dep-label">Введи промокод</label>' +
+        '<div class="dep-custom"><input type="text" id="pfPromoInput" placeholder="TOLLY2025" style="text-transform:uppercase"></div>' +
+        '<button class="dep-cta" id="pfPromoBtn">Активировать</button>' +
+        '<div class="dep-note">Промокод можно активировать один раз. Если не работает — проверь срок/лимит.</div>';
+      box.querySelector('#pfPromoBtn').onclick = async function() {
+        const code = box.querySelector('#pfPromoInput').value.trim();
+        if (!code) return alert('Введи код');
+        try {
+          const d = await api('/api/promo/redeem-v2', 'POST', { code: code });
+          try { refreshMe(); } catch(e) {}
+          let msg = '✅ Промокод активирован:';
+          if (d.stars) msg += ' +' + d.stars + ' Stars';
+          if (d.points) msg += ' +' + d.points + ' Points';
+          if (d.item) msg += ' + ' + d.item.name;
+          alert(msg);
+          box.querySelector('#pfPromoInput').value = '';
+        } catch(e) {
+          const map = { not_found: 'Код не найден', limit_reached: 'Лимит исчерпан', expired: 'Срок истёк', already_used: 'Уже использован', empty: 'Пустой код' };
+          alert('❌ ' + (map[e.message] || e.message));
+        }
+      };
+    } else if (tab === 'author') {
+      box.innerHTML =
+        '<label class="dep-label">Код автора</label>' +
+        '<div class="dep-custom"><input type="text" id="pfAuthorInput" placeholder="AUTHOR2025" style="text-transform:uppercase"></div>' +
+        '<button class="dep-cta" id="pfAuthorBtn">Привязать / сменить</button>' +
+        '<div class="dep-note">Код автора можно сменить раз в 30 дней. После активации 5% с твоих депозитов идёт автору.</div>';
+      box.querySelector('#pfAuthorBtn').onclick = async function() {
+        const code = box.querySelector('#pfAuthorInput').value.trim();
+        if (!code) return alert('Введи код');
+        try {
+          await api('/api/author-code/redeem', 'POST', { code: code });
+          try { refreshMe(); } catch(e) {}
+          alert('✅ Код автора привязан');
+          box.querySelector('#pfAuthorInput').value = '';
+        } catch(e) {
+          const map = { not_found: 'Код не найден', empty: 'Пустой код', self_code: 'Нельзя использовать свой код', cooldown: 'Смена доступна раз в 30 дней' };
+          alert('❌ ' + (map[e.message] || e.message));
+        }
+      };
+    } else if (tab === 'free24') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadFree24Tab(box);
+    }
+  }
+
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  async function loadFree24Tab(box) {
+    try {
+      const [d, my] = await Promise.all([
+        api('/api/free24/status'),
+        api('/api/free24/my-requests').catch(function() { return { rows: [] }; })
+      ]);
+      const cd = d.cooldown, c = d.conditions;
+      const waitStr = fmtTime(cd.wait || 0);
+      const next = cd.nextAt ? new Date(cd.nextAt * 1000).toLocaleString('ru-RU') : '—';
+
+      const lockedHtml = (d.lockedItems || []).length
+        ? d.lockedItems.map(function(it) {
+            const r = String(it.rarity || 'common').toLowerCase();
+            return '<div class="admin-row" style="margin:0 0 6px">' +
+              '<div style="width:44px;height:44px;border-radius:8px;overflow:hidden;background:#080d18;flex-shrink:0">' + skinHtml(it, null, null) + '</div>' +
+              '<div style="flex:1;min-width:0">' +
+                '<b style="display:block;color:#fff;font-size:12px">' + esc(it.name) + '</b>' +
+                '<small class="small">' + esc(r) + ' · ' + (it.price_points || 0) + ' pts</small>' +
+              '</div>' +
+              '<button class="btn-orange" style="padding:7px 10px;font-size:11px" onclick="requestWithdraw(' + it.id + ')">Вывести</button>' +
+            '</div>';
+          }).join('')
+        : '<p class="small" style="margin:0">Нет заблокированных скинов</p>';
+
+      const reqHtml = (my.rows || []).length
+        ? my.rows.map(function(r) {
+            const stColor = r.status === 'approved' ? 'approved' : (r.status === 'rejected' ? 'rejected' : 'pending');
+            const stLabel = r.status === 'approved' ? '✓ выдан' : (r.status === 'rejected' ? '✕ отказ' : '⏳ ждём');
+            return '<div class="dep-req" style="margin-bottom:6px">' +
+              '<span>' + esc(r.item_name) + ' <small style="opacity:.7">#' + r.id + '</small></span>' +
+              '<span class="st ' + stColor + '">' + stLabel + '</span>' +
+            '</div>';
+          }).join('')
+        : '<p class="small" style="margin:0">Заявок ещё нет</p>';
+
+      box.innerHTML =
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>⏱ Открытие Free 24h</h4>' +
+          '<p class="small" style="margin:0">' +
+            (cd.wait > 0 ? 'Следующее через <b style="color:var(--gold)">' + waitStr + '</b><br><span style="color:var(--muted)">' + next + '</span>' : '✅ Доступно сейчас') +
+          '</p>' +
+        '</div>' +
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>🔓 Условия для вывода скинов</h4>' +
+          '<div class="admin-row" style="margin:0 0 6px">' +
+            '<span style="flex:1">Подписка на <b style="color:var(--cyan)">' + esc(c.channel.handle) + '</b></span>' +
+            '<span class="st ' + (c.channel.subscribed ? 'approved' : 'pending') + '">' + (c.channel.subscribed ? '✓' : 'нет') + '</span>' +
+          '</div>' +
+          '<button class="btn-ghost" id="pfVerifySub" style="width:100%;margin-bottom:6px">Проверить подписку</button>' +
+          '<div class="admin-row" style="margin:0 0 6px">' +
+            '<span style="flex:1">Приглашено</span>' +
+            '<span class="st ' + (c.refs.ok ? 'approved' : 'pending') + '">' + c.refs.have + ' / ' + c.refs.required + '</span>' +
+          '</div>' +
+          '<a class="btn-ghost" href="https://t.me/TollyWorlds" target="_blank" style="display:block;text-align:center;text-decoration:none">📢 Открыть канал</a>' +
+          '<p class="small" style="margin:8px 0 0">NFT у рефов проверяет админ вручную — при подаче заявки.</p>' +
+        '</div>' +
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>🎁 Заблокированные скины (' + ((d.lockedItems || []).length) + ')</h4>' +
+          lockedHtml +
+        '</div>' +
+        '<div class="profile-section">' +
+          '<h4>📋 Мои заявки</h4>' +
+          reqHtml +
+        '</div>';
+
+      const btnV = box.querySelector('#pfVerifySub');
+      if (btnV) btnV.onclick = async function() {
+        btnV.disabled = true; btnV.textContent = 'Проверяем...';
+        try {
+          const r = await api('/api/free24/verify-subscription', 'POST', {});
+          alert(r.ok ? '✅ Подписка подтверждена' : '❌ Ты не подписан на @TollyWorlds');
+          loadFree24Tab(box);
+        } catch(e) { alert('Ошибка: ' + e.message); btnV.disabled = false; btnV.textContent = 'Проверить подписку'; }
+      };
+    } catch(e) {
+      box.innerHTML = '<p class="lose">Ошибка: ' + esc(e.message) + '</p>';
+    }
+  }
+
+  window.openFree24Modal = function() {
+    const root = document.getElementById('modalRoot');
+    if (!root) return;
+    root.innerHTML =
+      '<div class="modal-bg"><div class="modal-box profile-modal">' +
+        '<div class="modal-head"><h3>Free 24h</h3><button class="close-x" onclick="closeModal()">✕</button></div>' +
+        '<div id="pfTabBody" style="min-height:200px"><p class="small">Загрузка...</p></div>' +
+      '</div></div>';
+    loadFree24Tab(document.getElementById('pfTabBody'));
+  };
+
+  /* === Оборачиваем openProfileModal: после рендера вешаем вкладки === */
+  function wrapProfile() {
+    if (typeof window.openProfileModal !== 'function') return;
+    if (window.openProfileModal.__wrapped) return;
+    const orig = window.openProfileModal;
+    const wrapped = async function() {
+      await orig.apply(this, arguments);
+      let tries = 0;
+      const t = setInterval(function() {
+        const b = document.getElementById('profileBody');
+        if (b && b.querySelector('.profile-stats')) {
+          clearInterval(t);
+          enhanceProfileModal();
+        }
+        if (++tries > 30) clearInterval(t);
+      }, 100);
+    };
+    wrapped.__wrapped = true;
+    window.openProfileModal = wrapped;
+
+    // ФИКС: перепривязываем кнопку к обёртке, иначе клик идёт на оригинал
+    const pb = document.getElementById('profileBtn');
+    if (pb) pb.onclick = wrapped;
+  }
+
+  /* === Обработка free24_cooldown — показываем красивый alert === */
+  function wrapApi() {
+    if (typeof window.api !== 'function') return;
+    if (window.api.__wrapped) return;
+    const orig = window.api;
+    window.api = async function(path, method, body) {
+      try {
+        return await orig.apply(this, arguments);
+      } catch(e) {
+        if (e.message === 'free24_cooldown') {
+          try {
+            const r = await fetch('/api/free24/status', {
+              headers: { 'x-telegram-init-data': (typeof initDataHeader === 'function' ? initDataHeader() : '') }
+            });
+            if (r.ok) {
+              const d = await r.json();
+              const wait = (d.cooldown && d.cooldown.wait) || 0;
+              alert('⏳ Free 24h откроется через ' + fmtTime(wait));
+            } else {
+              alert('⏳ Free 24h ещё на кулдауне');
+            }
+          } catch(err) { alert('⏳ Free 24h ещё на кулдауне'); }
+          throw new Error('Free 24h ещё не готово, попробуй позже');
+        }
+        throw e;
+      }
+    };
+    window.api.__wrapped = true;
+  }
+
+  /* === Бейдж на карточке free24: таймер кулдауна / доступно === */
+  function wrapLoadCases() {
+    if (typeof window.loadCases !== 'function') return;
+    if (window.loadCases.__wrapped) return;
+    const orig = window.loadCases;
+    window.loadCases = async function() {
+      await orig.apply(this, arguments);
+      try { await decorateFree24Cards(); } catch(e) {}
+    };
+    window.loadCases.__wrapped = true;
+  }
+
+  async function decorateFree24Cards() {
+    try {
+      const d = await api('/api/free24/status');
+      const wait = (d.cooldown && d.cooldown.wait) || 0;
+      document.querySelectorAll('.case-card[data-slug="free24"]').forEach(function(card) {
+        let badge = card.querySelector('.free24-badge');
+        if (!badge) {
+          badge = document.createElement('div');
+          badge.className = 'free24-badge';
+          badge.style.cssText = 'position:absolute;top:10px;right:10px;background:rgba(255,184,0,.95);color:#1a0d00;border-radius:8px;padding:4px 8px;font-size:10px;font-weight:900;letter-spacing:.5px;z-index:5;box-shadow:0 0 16px rgba(255,184,0,.6)';
+          card.style.position = 'relative';
+          card.appendChild(badge);
+        }
+        if (wait > 0) {
+          badge.textContent = '⏳ ' + fmtTime(wait);
+          badge.style.background = 'rgba(120,160,255,.9)';
+          badge.style.color = '#fff';
+        } else {
+          badge.textContent = '✓ Доступно';
+          badge.style.background = 'rgba(34,255,156,.95)';
+          badge.style.color = '#062';
+        }
+      });
+    } catch(e) {}
+  }
+
+  /* ---------------- Init ---------------- */
   function init() {
+    wrapApi();
     wrapBalanceUI();
     restoreCache();
     connectSocket();
+    wrapProfile();
+    wrapLoadCases();
 
-    // Кнопки rocket — через .onclick, чтобы не дублировать listeners
     const rkBet = document.getElementById('rkBetBtn');
     const rkCash = document.getElementById('rkCashBtn');
     if (rkBet) rkBet.onclick = startRocket;
     if (rkCash) rkCash.onclick = cashoutRocket;
 
-    // Табы игр
     const tabs = document.getElementById('gameTabs');
     if (tabs) {
       tabs.querySelectorAll('button').forEach(function(b) {
@@ -450,23 +750,19 @@
     }
     wirePlayButton();
 
-    // Наблюдаем за сменой вьюх (у тебя showView меняет класс hidden)
-    // Отслеживаем через hashchange + MutationObserver по контейнерам
+    // Перезагрузка backpack / leaderboard при переключении вьюхи
     const onViewChange = function() {
       const bp = document.getElementById('viewBackpack');
-      if (bp && !bp.classList.contains('hidden') && !bp.dataset.loaded) {
-        bp.dataset.loaded = '1';
-        loadBackpack();
+      if (bp && !bp.classList.contains('hidden')) {
+        clearTimeout(bp._t); bp._t = setTimeout(loadBackpack, 80);
       }
       const lb = document.getElementById('viewLeaderboard');
-      if (lb && !lb.classList.contains('hidden') && !lb.dataset.loaded) {
-        lb.dataset.loaded = '1';
-        loadLeaderboard();
+      if (lb && !lb.classList.contains('hidden')) {
+        clearTimeout(lb._t); lb._t = setTimeout(loadLeaderboard, 80);
       }
     };
     window.addEventListener('hashchange', onViewChange);
     window.addEventListener('popstate', onViewChange);
-    // Также MutationObserver — на случай showView() без hashchange
     try {
       const mo = new MutationObserver(onViewChange);
       ['viewBackpack','viewLeaderboard'].forEach(function(id) {
