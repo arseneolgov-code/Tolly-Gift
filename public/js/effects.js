@@ -1,11 +1,12 @@
 /* ================================================================
-   Tolly Gift — effects.js v4 (FINAL)
-   SFX + sync + games + profile tabs + Free24
+   Tolly Gift — effects.js v5 (PHASE 1 FINAL)
+   SFX + sync + games + profile tabs + Free24 + Daily + Spin
+   + Referral + Achievements + History + Multi-open
    ================================================================ */
 (function() {
   'use strict';
-  if (window.__tollyEffectsV4) return;
-  window.__tollyEffectsV4 = true;
+  if (window.__tollyEffectsV5) return;
+  window.__tollyEffectsV5 = true;
 
   const LS_ME = 'tolly_me_v2';
   let socket = null;
@@ -368,7 +369,7 @@
     if (st) st.innerHTML = '<span class="win">Забираем...</span>';
   }
 
-  /* ---------------- Backpack (с поддержкой locked) ---------------- */
+  /* ---------------- Backpack ---------------- */
   async function loadBackpack() {
     const box = document.getElementById('invList');
     if (!box) return;
@@ -436,7 +437,6 @@
     }
   }
 
-  /* ---------------- Проброс renderGameParams ---------------- */
   window.renderGameParams = renderGameParams;
   window.loadBackpack = loadBackpack;
   window.loadLeaderboard = loadLeaderboard;
@@ -454,7 +454,7 @@
   }
 
   /* ============================================================
-     ПРОФИЛЬ: вкладки Промокод / Код автора / Free 24h
+     ПРОФИЛЬ: 8 вкладок
      ============================================================ */
   function enhanceProfileModal() {
     const body = document.getElementById('profileBody');
@@ -464,10 +464,15 @@
     const wrap = document.createElement('div');
     wrap.innerHTML =
       '<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px">' +
-        '<div style="display:flex;gap:6px;margin-bottom:12px" id="pfTabs">' +
-          '<button data-tab="promo" class="dep-tab active" style="flex:1">Промокод</button>' +
-          '<button data-tab="author" class="dep-tab" style="flex:1">Код автора</button>' +
-          '<button data-tab="free24" class="dep-tab" style="flex:1">Free 24h</button>' +
+        '<div style="display:flex;gap:4px;margin-bottom:12px;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none" id="pfTabs">' +
+          '<button data-tab="promo" class="dep-tab active" style="flex:1;min-width:85px">Промокод</button>' +
+          '<button data-tab="author" class="dep-tab" style="flex:1;min-width:70px">Автор</button>' +
+          '<button data-tab="free24" class="dep-tab" style="flex:1;min-width:70px">Free24</button>' +
+          '<button data-tab="daily" class="dep-tab" style="flex:1;min-width:65px">Daily</button>' +
+          '<button data-tab="spin" class="dep-tab" style="flex:1;min-width:65px">Колесо</button>' +
+          '<button data-tab="ref" class="dep-tab" style="flex:1;min-width:65px">Рефы</button>' +
+          '<button data-tab="achv" class="dep-tab" style="flex:1;min-width:70px">Ачивки</button>' +
+          '<button data-tab="hist" class="dep-tab" style="flex:1;min-width:70px">История</button>' +
         '</div>' +
         '<div id="pfTabBody"></div>' +
       '</div>';
@@ -532,6 +537,21 @@
     } else if (tab === 'free24') {
       box.innerHTML = '<p class="small">Загрузка...</p>';
       loadFree24Tab(box);
+    } else if (tab === 'daily') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadDailyTab(box);
+    } else if (tab === 'spin') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadSpinTab(box);
+    } else if (tab === 'ref') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadRefTab(box);
+    } else if (tab === 'achv') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadAchvTab(box);
+    } else if (tab === 'hist') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadHistTab(box);
     }
   }
 
@@ -541,6 +561,7 @@
     return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
   }
 
+  /* ---------- FREE24 TAB ---------- */
   async function loadFree24Tab(box) {
     try {
       const [d, my] = await Promise.all([
@@ -631,7 +652,255 @@
     loadFree24Tab(document.getElementById('pfTabBody'));
   };
 
-  /* === Оборачиваем openProfileModal: после рендера вешаем вкладки === */
+  /* ---------- DAILY TAB ---------- */
+  async function loadDailyTab(box) {
+    try {
+      const d = await api('/api/daily/status');
+      box.innerHTML =
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>🎁 Ежедневная награда</h4>' +
+          '<div style="text-align:center;padding:16px 0">' +
+            '<div style="font-size:14px;color:var(--muted);margin-bottom:8px">День ' + d.nextDay + ' · Стрик ' + d.streak + (d.streak >= 30 ? ' (×5)' : d.streak >= 7 ? ' (×2)' : '') + '</div>' +
+            '<div style="font-size:32px;font-weight:900;font-family:Orbitron;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent">+' + d.nextReward.points + ' pts</div>' +
+          '</div>' +
+          (d.available
+            ? '<button class="dep-cta" id="pfDailyBtn">Забрать награду</button>'
+            : '<button class="dep-cta" disabled>Через ' + fmtTime(d.wait) + '</button>') +
+        '</div>' +
+        '<div class="profile-section">' +
+          '<h4>📈 Как работает</h4>' +
+          '<p class="small" style="margin:0;line-height:1.6">' +
+            '• Заходи каждый день — стрик растёт<br>' +
+            '• 7 дней подряд → ×2 к награде<br>' +
+            '• 30 дней подряд → ×5 к награде<br>' +
+            '• Пропустил день — стрик обнуляется' +
+          '</p>' +
+        '</div>';
+      const btn = box.querySelector('#pfDailyBtn');
+      if (btn) btn.onclick = async function() {
+        btn.disabled = true; btn.textContent = 'Забираем...';
+        try {
+          const r = await api('/api/daily/claim', 'POST', {});
+          try { refreshMe(); } catch(e) {}
+          alert('✅ +' + r.reward.points + ' pts! Стрик: ' + r.streak + ' дней');
+          loadDailyTab(box);
+        } catch(e) {
+          alert('Ошибка: ' + e.message);
+          loadDailyTab(box);
+        }
+      };
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ---------- SPIN TAB ---------- */
+  async function loadSpinTab(box) {
+    try {
+      const d = await api('/api/spin/status');
+      const sectors = d.sectors || [];
+      let wheelHtml = '<div style="position:relative;width:240px;height:240px;margin:20px auto">';
+      wheelHtml += '<div id="spinWheel" style="position:absolute;inset:0;border-radius:50%;border:4px solid rgba(255,44,245,.35);box-shadow:0 0 40px rgba(255,44,245,.3),inset 0 0 30px rgba(0,0,0,.8);overflow:hidden;transition:transform 4s cubic-bezier(.12,.82,.16,1)">';
+      const total = sectors.length;
+      const deg = 360 / total;
+      let cg = 'conic-gradient(';
+      sectors.forEach(function(s, i) {
+        cg += s.color + ' ' + (i * deg) + 'deg, ' + s.color + ' ' + ((i + 1) * deg) + 'deg' + (i < total - 1 ? ', ' : '');
+      });
+      cg += ')';
+      wheelHtml += '<div style="position:absolute;inset:0;background:' + cg + '"></div>';
+      wheelHtml += '<div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:64px;height:64px;border-radius:50%;background:var(--grad);display:flex;align-items:center;justify-content:center;font-family:Orbitron;font-weight:900;color:#fff;font-size:11px;box-shadow:0 0 22px rgba(255,44,245,.6);z-index:2">SPIN</div>';
+      wheelHtml += '</div>';
+      wheelHtml += '<div style="position:absolute;top:-6px;left:50%;transform:translateX(-50%);width:0;height:0;border-left:14px solid transparent;border-right:14px solid transparent;border-top:22px solid #ffb800;filter:drop-shadow(0 0 10px #ffb800);z-index:3"></div>';
+      wheelHtml += '</div>';
+
+      box.innerHTML =
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>🎡 Колесо фортуны</h4>' +
+          wheelHtml +
+          '<div id="spinResult" style="text-align:center;font-weight:900;margin-top:10px;min-height:22px"></div>' +
+          (d.available
+            ? '<button class="dep-cta" id="pfSpinBtn" style="margin-top:10px">Крутить бесплатно</button>'
+            : '<button class="dep-cta" disabled style="margin-top:10px">Через ' + fmtTime(d.wait) + '</button>') +
+        '</div>' +
+        '<div class="profile-section">' +
+          '<h4>🎁 Что можно выиграть</h4>' +
+          '<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;font-size:11px">' +
+            sectors.map(function(s) { return '<div style="padding:6px;background:rgba(255,255,255,.04);border-radius:8px;border-left:3px solid ' + s.color + '">' + s.label + '</div>'; }).join('') +
+          '</div>' +
+        '</div>';
+      const btn = box.querySelector('#pfSpinBtn');
+      if (btn) btn.onclick = async function() {
+        btn.disabled = true; btn.textContent = 'Крутим...';
+        try {
+          const r = await api('/api/spin/spin', 'POST', {});
+          const wheel = document.getElementById('spinWheel');
+          const total = sectors.length;
+          const deg = 360 / total;
+          const targetAngle = -(r.index * deg) + (360 * 5) - (deg / 2);
+          if (wheel) {
+            wheel.style.transform = 'rotate(0deg)';
+            void wheel.offsetWidth;
+            wheel.style.transform = 'rotate(' + targetAngle + 'deg)';
+          }
+          setTimeout(function() {
+            const res = document.getElementById('spinResult');
+            if (res) {
+              const s = r.sector;
+              const txt = s.amount > 0 ? (s.type === 'stars' ? '+' + s.amount + ' ⭐' : '+' + s.amount + ' pts') : 'Пусто';
+              res.innerHTML = '<span style="color:' + s.color + ';font-size:16px">' + txt + '</span>';
+            }
+            try { refreshMe(); } catch(e) {}
+            if (window.TollySFX) r.sector.amount > 0 ? TollySFX.win() : TollySFX.lose();
+            setTimeout(function() { loadSpinTab(box); }, 2500);
+          }, 4100);
+        } catch(e) {
+          alert('Ошибка: ' + e.message);
+          loadSpinTab(box);
+        }
+      };
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ---------- REFERRAL TAB ---------- */
+  async function loadRefTab(box) {
+    try {
+      const d = await api('/api/referral/info');
+      box.innerHTML =
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>👥 Реферальная программа</h4>' +
+          '<div class="profile-stats" style="margin-bottom:10px">' +
+            '<div class="profile-stat"><div class="ps-lbl">Рефов</div><div class="ps-val">' + d.refs + '</div></div>' +
+            '<div class="profile-stat"><div class="ps-lbl">Заработано ⭐</div><div class="ps-val">' + d.earnedStars + '</div></div>' +
+            '<div class="profile-stat"><div class="ps-lbl">Заработано pts</div><div class="ps-val">' + d.earnedPoints + '</div></div>' +
+          '</div>' +
+          '<label class="dep-label">Твой код</label>' +
+          '<div class="dep-custom"><input type="text" readonly value="' + esc(d.refCode) + '" onclick="this.select()" /></div>' +
+          (d.refLink ? (
+            '<label class="dep-label">Ссылка для приглашения</label>' +
+            '<div class="dep-custom"><input type="text" readonly value="' + esc(d.refLink) + '" onclick="this.select()" /></div>' +
+            '<button class="dep-cta" id="pfCopyRefLink">Скопировать ссылку</button>'
+          ) : '<p class="small">Ссылка появится после настройки bot_username в настройках</p>') +
+          '<div class="dep-note">Ты получаешь <b>5% от каждого депозита</b> своих рефов навсегда.</div>' +
+        '</div>';
+      const cpBtn = box.querySelector('#pfCopyRefLink');
+      if (cpBtn) cpBtn.onclick = function() {
+        try { navigator.clipboard.writeText(d.refLink); cpBtn.textContent = '✓ Скопировано'; } catch(e) {}
+      };
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ---------- ACHIEVEMENTS TAB ---------- */
+  async function loadAchvTab(box) {
+    try {
+      const d = await api('/api/achievements');
+      const list = d.achievements || [];
+      const unlocked = list.filter(function(a) { return a.unlocked; }).length;
+      box.innerHTML =
+        '<div class="profile-section">' +
+          '<h4>🏆 Достижения (' + unlocked + ' / ' + list.length + ')</h4>' +
+          '<div style="display:flex;flex-direction:column;gap:6px">' +
+            list.map(function(a) {
+              return '<div class="admin-row" style="margin:0;opacity:' + (a.unlocked ? 1 : 0.65) + '">' +
+                '<span style="font-size:22px">' + (a.unlocked ? '🏆' : '🔒') + '</span>' +
+                '<div style="flex:1">' +
+                  '<b style="display:block;color:#fff;font-size:12px">' + esc(a.name) + '</b>' +
+                  '<small class="small">' + esc(a.desc) + '</small>' +
+                '</div>' +
+                '<span style="color:var(--gold);font-family:Orbitron;font-weight:900;font-size:12px">+' + a.points + ' pts</span>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>';
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ---------- HISTORY TAB ---------- */
+  async function loadHistTab(box) {
+    try {
+      const d = await api('/api/history');
+      const rows = d.rows || [];
+      if (!rows.length) {
+        box.innerHTML = '<p class="small" style="text-align:center;padding:20px 0">Пока нет истории</p>';
+        return;
+      }
+      box.innerHTML =
+        '<div class="profile-section">' +
+          '<h4>📜 Последние 50 игр</h4>' +
+          '<div style="max-height:400px;overflow-y:auto">' +
+            rows.map(function(r) {
+              const win = r.payout > 0;
+              const date = new Date(r.created_at * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+              return '<div class="dep-req" style="margin-bottom:4px;font-size:11px">' +
+                '<span>' + esc(r.game) + ' · ' + r.bet + ' ' + (r.currency === 'stars' ? '⭐' : '🪙') + '</span>' +
+                '<span style="color:' + (win ? 'var(--green)' : 'var(--red)') + ';font-weight:800">' + (win ? '+' + Number(r.payout).toFixed(0) : '−') + '</span>' +
+                '<span class="small" style="margin-left:8px">' + date + '</span>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>';
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ============================================================
+     MULTI-OPEN: кнопки ×5 / ×10 в модалке кейса
+     ============================================================ */
+  function enhanceCaseModal() {
+    const modal = document.querySelector('.modal-box');
+    if (!modal) return;
+    if (modal.querySelector('.multi-open-row')) return;
+    const doOpenBtn = modal.querySelector('#doOpenBtn');
+    if (!doOpenBtn) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'multi-open-row';
+    wrap.style.cssText = 'display:flex;gap:6px;justify-content:center;margin-top:10px;flex-wrap:wrap';
+    wrap.innerHTML =
+      '<button class="btn-ghost" data-count="5" style="padding:8px 14px;font-size:12px">×5</button>' +
+      '<button class="btn-ghost" data-count="10" style="padding:8px 14px;font-size:12px">×10</button>';
+    doOpenBtn.parentElement.appendChild(wrap);
+    wrap.querySelectorAll('button').forEach(function(btn) {
+      btn.onclick = async function() {
+        if (!currentOpenCase) return;
+        const count = Number(btn.dataset.count);
+        btn.disabled = true;
+        const orig = btn.textContent;
+        btn.textContent = '...';
+        try {
+          const d = await api('/api/cases/' + currentOpenCase.slug + '/open-multi', 'POST', { currency: currentOpenCase.currency, count: count });
+          try { refreshMe(); } catch(e) {}
+          const res = document.getElementById('openResult');
+          if (res && d.results) {
+            const html = d.results.map(function(r) {
+              const w = r.item || {};
+              const rr = String(w.rarity || 'common').toLowerCase();
+              return '<div class="result-banner ' + rr + '" style="margin-top:8px;padding:10px">' +
+                '<div class="rb-pic" style="width:56px;height:56px">' + skinHtml(w, currentOpenCase.slug, null) + '</div>' +
+                '<div class="rb-info"><b style="font-size:13px">' + esc(w.name || 'Skin') + '</b><small>' + esc(rr) + '</small></div>' +
+              '</div>';
+            }).join('');
+            res.innerHTML = '<div style="max-height:300px;overflow-y:auto;margin-top:10px">' + html + '</div>';
+          }
+          btn.disabled = false;
+          btn.textContent = orig;
+        } catch(e) {
+          alert('Ошибка: ' + e.message);
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      };
+    });
+  }
+
+  function wrapCaseModal() {
+    if (typeof window.openCaseModal !== 'function') return;
+    if (window.openCaseModal.__wrapped) return;
+    const orig = window.openCaseModal;
+    window.openCaseModal = async function() {
+      await orig.apply(this, arguments);
+      setTimeout(enhanceCaseModal, 300);
+    };
+    window.openCaseModal.__wrapped = true;
+  }
+
+  /* === Оборачиваем openProfileModal === */
   function wrapProfile() {
     if (typeof window.openProfileModal !== 'function') return;
     if (window.openProfileModal.__wrapped) return;
@@ -651,12 +920,11 @@
     wrapped.__wrapped = true;
     window.openProfileModal = wrapped;
 
-    // ФИКС: перепривязываем кнопку к обёртке, иначе клик идёт на оригинал
     const pb = document.getElementById('profileBtn');
     if (pb) pb.onclick = wrapped;
   }
 
-  /* === Обработка free24_cooldown — показываем красивый alert === */
+  /* === Обработка free24_cooldown === */
   function wrapApi() {
     if (typeof window.api !== 'function') return;
     if (window.api.__wrapped) return;
@@ -686,7 +954,7 @@
     window.api.__wrapped = true;
   }
 
-  /* === Бейдж на карточке free24: таймер кулдауна / доступно === */
+  /* === Бейдж на карточке free24 === */
   function wrapLoadCases() {
     if (typeof window.loadCases !== 'function') return;
     if (window.loadCases.__wrapped) return;
@@ -732,6 +1000,7 @@
     connectSocket();
     wrapProfile();
     wrapLoadCases();
+    wrapCaseModal();
 
     const rkBet = document.getElementById('rkBetBtn');
     const rkCash = document.getElementById('rkCashBtn');
@@ -750,7 +1019,6 @@
     }
     wirePlayButton();
 
-    // Перезагрузка backpack / leaderboard при переключении вьюхи
     const onViewChange = function() {
       const bp = document.getElementById('viewBackpack');
       if (bp && !bp.classList.contains('hidden')) {
