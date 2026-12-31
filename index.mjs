@@ -1,1247 +1,1054 @@
-import express from 'express';
-import { Server } from 'socket.io';
-import http from 'node:http';
-import crypto from 'node:crypto';
-import Database from 'better-sqlite3';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+/* ================================================================
+   Tolly Gift — effects.js v5 (PHASE 1 FINAL)
+   SFX + sync + games + profile tabs + Free24 + Daily + Spin
+   + Referral + Achievements + History + Multi-open
+   ================================================================ */
+(function() {
+  'use strict';
+  if (window.__tollyEffectsV5) return;
+  window.__tollyEffectsV5 = true;
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BOT_TOKEN = process.env.BOT_TOKEN || '';
-const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'http://localhost:8080').replace(/\/$/, '');
-const PORT = Number(process.env.PORT || 8080);
-const ADMIN_IDS = new Set((process.env.ADMIN_IDS || '').split(',').filter(Boolean).map(Number));
-const FREE24_CHANNEL = process.env.FREE24_CHANNEL || '@TollyWorlds';
-const FREE24_REFS = Number(process.env.FREE24_REFS || 3);
-const FREE24_ADMIN_TG = Number(process.env.FREE24_ADMIN_TG || 0) || Array.from(ADMIN_IDS)[0] || 0;
-const DEV_USER = null;
-const DEV_TG_ID = Number(process.env.DEV_TG_ID || 0);
-const START_BAL_POINTS = Number(process.env.START_BALANCE || 1000);
-const START_BAL_STARS = Number(process.env.START_STARS || 0);
+  const LS_ME = 'tolly_me_v2';
+  let socket = null;
+  let socketTries = 0;
+  let minesSession = null;
+  let rocketState = null;
+  let currentGame = 'dice';
 
-const db = new Database('tolly.sqlite');
-db.pragma('journal_mode = WAL');
+  /* ---------------- SFX ---------------- */
+  window.TollySFX = (function() {
+    let ctx = null;
+    function ac() {
+      if (!ctx) { try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) { ctx = null; } }
+      if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch(e) {} }
+      return ctx;
+    }
+    function blip(f, d, t, g) {
+      const c = ac(); if (!c) return;
+      try {
+        const o = c.createOscillator(), gain = c.createGain();
+        o.type = t || 'sine'; o.frequency.value = f; gain.gain.value = g || 0.05;
+        o.connect(gain); gain.connect(c.destination);
+        const now = c.currentTime;
+        o.start(now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + d);
+        o.stop(now + d);
+      } catch(e) {}
+    }
+    return {
+      open: function() { blip(880, .15, 'triangle', .06); },
+      tick: function() { blip(1200 + Math.random()*500, .03, 'square', .015); },
+      win:  function() { blip(660,.15); setTimeout(()=>blip(880,.2),100); setTimeout(()=>blip(1320,.3),220); },
+      rare: function() { blip(880,.2,'sawtooth',.05); setTimeout(()=>blip(1100,.2,'sawtooth',.05),150); setTimeout(()=>blip(1650,.4,'sawtooth',.05),300); },
+      lose: function() { blip(220,.3,'sawtooth',.05); setTimeout(()=>blip(150,.4,'sawtooth',.05),200); }
+    };
+  })();
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, tg_id INTEGER UNIQUE NOT NULL,
-  username TEXT, first_name TEXT,
-  balance_points INTEGER NOT NULL DEFAULT 0, balance_stars INTEGER NOT NULL DEFAULT 0,
-  ref_code TEXT UNIQUE NOT NULL, ref_by INTEGER,
-  is_admin INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0,
-  client_seed TEXT NOT NULL DEFAULT 'tolly', nonce INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS cases (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, name TEXT NOT NULL, image TEXT,
-  price_points INTEGER NOT NULL DEFAULT 0, price_stars INTEGER NOT NULL DEFAULT 0,
-  is_active INTEGER NOT NULL DEFAULT 1
-);
-CREATE TABLE IF NOT EXISTS case_items (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL REFERENCES cases(id),
-  name TEXT NOT NULL, rarity TEXT NOT NULL DEFAULT 'common', weight INTEGER NOT NULL DEFAULT 1,
-  price_points INTEGER NOT NULL DEFAULT 0, price_stars INTEGER NOT NULL DEFAULT 0, image TEXT
-);
-CREATE TABLE IF NOT EXISTS inventory (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id),
-  item_id INTEGER, name TEXT NOT NULL, rarity TEXT,
-  price_points INTEGER NOT NULL DEFAULT 0, price_stars INTEGER NOT NULL DEFAULT 0, image TEXT,
-  status TEXT NOT NULL DEFAULT 'owned', acquired_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS games_history (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, game TEXT NOT NULL,
-  bet REAL NOT NULL, currency TEXT NOT NULL, payout REAL DEFAULT 0, multiplier REAL DEFAULT 0,
-  result TEXT, server_seed TEXT, server_seed_hash TEXT, client_seed TEXT, nonce INTEGER,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS transactions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, type TEXT NOT NULL,
-  currency TEXT NOT NULL, amount REAL NOT NULL, meta TEXT, created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS case_rigs (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL, user_id INTEGER,
-  forced_item_id INTEGER, weights_json TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS deposit_requests (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
-  method TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'stars',
-  amount REAL NOT NULL, note TEXT, tx_hash TEXT,
-  status TEXT NOT NULL DEFAULT 'pending',
-  admin_id INTEGER, created_at INTEGER NOT NULL, processed_at INTEGER
-);
-CREATE TABLE IF NOT EXISTS promos (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE NOT NULL,
-  amount_stars INTEGER DEFAULT 0, amount_points INTEGER DEFAULT 0,
-  max_uses INTEGER DEFAULT 0, uses INTEGER DEFAULT 0,
-  active INTEGER NOT NULL DEFAULT 1, expires_at INTEGER, created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS promo_uses (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, promo_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
-  created_at INTEGER NOT NULL, UNIQUE(promo_id, user_id)
-);
-`);
-
-try { db.exec('ALTER TABLE users ADD COLUMN balance_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
-try { db.exec('ALTER TABLE cases ADD COLUMN price_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
-try { db.exec('ALTER TABLE case_items ADD COLUMN price_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
-try { db.exec('ALTER TABLE case_items ADD COLUMN image TEXT'); } catch {}
-try { db.exec('ALTER TABLE inventory ADD COLUMN price_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
-try { db.exec('ALTER TABLE inventory ADD COLUMN image TEXT'); } catch {}
-try { db.exec('ALTER TABLE users ADD COLUMN last_free24_at INTEGER NOT NULL DEFAULT 0'); } catch {}
-try { db.exec('ALTER TABLE users ADD COLUMN author_code_changed_at INTEGER NOT NULL DEFAULT 0'); } catch {}
-try { db.exec('ALTER TABLE inventory ADD COLUMN locked_reason TEXT'); } catch {}
-
-db.exec(`
-CREATE TABLE IF NOT EXISTS free24_withdraw_requests (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id INTEGER NOT NULL,
-  inventory_id INTEGER NOT NULL,
-  item_name TEXT,
-  rarity TEXT,
-  status TEXT NOT NULL DEFAULT 'pending',
-  admin_id INTEGER,
-  note TEXT,
-  created_at INTEGER NOT NULL,
-  processed_at INTEGER
-);
-`);
-
-try { db.exec("UPDATE cases SET image = '/images/cases/' || slug || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
-try { db.exec("UPDATE case_items SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
-try { db.exec("UPDATE inventory SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
-
-(function seedCases() {
-  if (db.prepare('SELECT COUNT(*) c FROM cases').get().c > 0) return;
-  const cases = [
-    ['free24','Free 24h',0],['free','Free',10],['farm','Farm',50],['winter','Winter',100],
-    ['hell','Hell',150],['heaven','Heaven',200],['movie','Movie',250],['telegram','Telegram',300],
-    ['space','Space',400],['18plus','18+',450],['money','Money',500],['pepe','Pepe',550],
-    ['black','Black',750],['onyx','Onyx Black',1000],['arm','Arm',1100],['heart','Heart',1200],
-    ['oscar','Oscar',1300],['fortune','Fortune',1400],['ring','Ring',1500],['gem','Gem',1700],
-    ['magic','Magic',1800],['peach','Peach',1900],['snoop','Snoop',2000],['kitty','Kitty',2200],
-    ['cap','Cap',2400],['epic','Epic',2600],['vip','VIP',5000],['elite','Elite',10000]
-  ];
-  const rarities = [['common',81,0.2],['rare',15,0.8],['epic',4,3],['legendary',1,10],['mythic',1,50]];
-  const ic = db.prepare('INSERT INTO cases (slug, name, image, price_points, price_stars, is_active) VALUES (?, ?, ?, ?, ?, 1)');
-  const ii = db.prepare('INSERT INTO case_items (case_id, name, rarity, weight, price_points, price_stars, image) VALUES (?, ?, ?, ?, ?, ?, ?)');
-  for (const [slug, name, price] of cases) {
-    const stars = Math.max(0, Math.round(price / 10));
-    const cid = ic.run(slug, name, '/images/cases/' + slug + '.png', price, stars).lastInsertRowid;
-    for (const [rarity, weight, mult] of rarities) {
-      for (let i = 1; i <= 3; i++) {
-        const pp = Math.max(1, Math.floor(price * mult));
-        ii.run(cid, name + ' ' + rarity + ' #' + i, rarity, weight, pp, Math.max(0, Math.round(pp / 10)), '/images/items/' + rarity + '.png');
+  /* ---------------- Кэш state.me ---------------- */
+  function wrapBalanceUI() {
+    if (typeof window.updateBalanceUI !== 'function') return;
+    if (window.updateBalanceUI.__wrapped) return;
+    const orig = window.updateBalanceUI;
+    const wrapped = function() {
+      orig.apply(this, arguments);
+      try {
+        if (typeof state !== 'undefined' && state && state.me) {
+          localStorage.setItem(LS_ME, JSON.stringify(state.me));
+        }
+      } catch(e) {}
+    };
+    wrapped.__wrapped = true;
+    window.updateBalanceUI = wrapped;
+  }
+  function restoreCache() {
+    try {
+      const raw = localStorage.getItem(LS_ME);
+      if (raw && typeof state !== 'undefined' && state && !state.me) {
+        state.me = JSON.parse(raw);
+        try { updateBalanceUI(); } catch(e) {}
       }
+    } catch(e) {}
+  }
+
+  /* ---------------- Socket.io ---------------- */
+  function connectSocket() {
+    if (!window.io) {
+      if (++socketTries < 40) setTimeout(connectSocket, 500);
+      return;
     }
+    try {
+      socket = window.io({
+        transports: ['websocket', 'polling'],
+        auth: { initData: (typeof initDataHeader === 'function' ? initDataHeader() : '') },
+        reconnection: true,
+        reconnectionAttempts: Infinity,
+        reconnectionDelay: 1000,
+        reconnectionDelayMax: 5000
+      });
+
+      socket.on('connect', function() {
+        console.log('[socket] connected');
+        try { refreshMe(); } catch(e) {}
+        try { loadLiveDrops(); } catch(e) {}
+      });
+      socket.on('disconnect', function(r) { console.log('[socket] disconnected:', r); });
+      socket.on('connect_error', function(e) { console.warn('[socket] connect_error:', e.message); });
+
+      socket.on('rocket:state', function(d) {
+        rocketState = d || {};
+        renderRocketState(d);
+      });
+      socket.on('rocket:tick', function(d) {
+        if (!d) return;
+        const el = document.getElementById('rocketMult');
+        if (el) { el.textContent = Number(d.multiplier || 1).toFixed(2) + 'x'; el.classList.remove('crashed'); }
+      });
+      socket.on('rocket:crash', function(d) {
+        const el = document.getElementById('rocketMult');
+        if (el) { el.textContent = Number(d.crashPoint || 1).toFixed(2) + 'x'; el.classList.add('crashed'); }
+        const st = document.getElementById('rkStatus');
+        if (st) st.innerHTML = '<span class="lose">💥 Краш на ' + Number(d.crashPoint || 1).toFixed(2) + 'x</span>';
+        rocketState = { phase: 'crashed' };
+        try { refreshMe(); } catch(e) {}
+      });
+      socket.on('rocket:error', function(code) {
+        const map = {
+          waiting_phase: 'Ставки только в фазе ожидания',
+          already_bet: 'Ты уже сделал ставку',
+          bad_amount: 'Некорректная сумма',
+          insufficient_balance: 'Недостаточно средств'
+        };
+        const st = document.getElementById('rkStatus');
+        if (st) st.innerHTML = '<span class="lose">' + (map[code] || code) + '</span>';
+      });
+
+      socket.on('live:drop', function() { try { loadLiveDrops(); } catch(e) {} });
+      socket.on('stats', function(st) {
+        if (!st) return;
+        if (st.cases != null) { const el = document.getElementById('statCases'); if (el) el.textContent = st.cases; }
+        if (st.drops != null) { const el = document.getElementById('statDrops'); if (el) el.textContent = st.drops; }
+        if (st.players != null) { const el = document.getElementById('statPlayers'); if (el) el.textContent = st.players; }
+        if (st.online != null) {
+          document.querySelectorAll('.stat').forEach(el => {
+            const lbl = el.querySelector('.lbl');
+            if (lbl && lbl.textContent.trim().toLowerCase() === 'онлайн') {
+              const val = el.querySelector('.val');
+              if (val) val.innerHTML = '<span class="pulse-dot"></span>' + st.online;
+            }
+          });
+        }
+      });
+
+      socket.on('balance:update', function(data) {
+        if (!data || typeof state === 'undefined' || !state || !state.me) return;
+        if (data.stars != null) state.me.balance_stars = data.stars;
+        if (data.points != null) state.me.balance_points = data.points;
+        try { localStorage.setItem(LS_ME, JSON.stringify(state.me)); } catch(e) {}
+        try { updateBalanceUI(); } catch(e) {}
+      });
+      socket.on('me:update', function(user) {
+        if (!user || typeof state === 'undefined' || !state) return;
+        state.me = Object.assign({}, state.me || {}, user);
+        try { localStorage.setItem(LS_ME, JSON.stringify(state.me)); } catch(e) {}
+        try { updateBalanceUI(); } catch(e) {}
+      });
+    } catch(e) { console.warn('[socket] init:', e); }
   }
-})();
 
-const now = () => Math.floor(Date.now() / 1000);
-const hash = s => crypto.createHash('sha256').update(s).digest('hex');
-const randSeed = () => crypto.randomBytes(32).toString('hex');
-const hmacFloat = (seed, client, nonce) => {
-  const h = crypto.createHmac('sha256', seed).update(client + ':' + nonce).digest('hex');
-  return parseInt(h.slice(0, 13), 16) / Math.pow(2, 52);
-};
-const hmacInt = (seed, client, nonce, max) => Math.floor(hmacFloat(seed, client, nonce) * max);
-const weightedPick = (items, r) => {
-  const total = items.reduce((s, i) => s + i.weight, 0);
-  let acc = 0; const target = r * total;
-  for (const it of items) { acc += it.weight; if (target < acc) return it; }
-  return items[items.length - 1];
-};
+  /* ---------------- renderGameParams ---------------- */
+  function renderGameParams(game) {
+    currentGame = game || currentGame;
+    const paramsEl = document.getElementById('gmParams');
+    const playBtn = document.getElementById('gmPlay');
+    const result = document.getElementById('gmResult');
+    if (result) result.innerHTML = '';
+    if (!paramsEl) return;
+    if (playBtn) { playBtn.style.display = ''; playBtn.disabled = false; }
 
-function getSetting(key) {
-  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
-  return row ? row.value : null;
-}
-function setSetting(key, val) {
-  if (val === null || val === undefined) db.prepare('DELETE FROM settings WHERE key = ?').run(key);
-  else db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, String(val));
-}
-
-function verifyInitData(initData) {
-  if ((!BOT_TOKEN || !initData) && DEV_TG_ID) {
-    return { user: { id: DEV_TG_ID, username: 'dev', first_name: 'Dev' }, startParam: undefined };
-  }
-  if (!BOT_TOKEN || !initData) return null;
-  const params = new URLSearchParams(initData);
-  const h = params.get('hash'); if (!h) return null;
-  params.delete('hash');
-  const dcs = [...params.entries()].sort((a,b) => a[0].localeCompare(b[0])).map(p => p[0] + '=' + p[1]).join('\n');
-  const secret = crypto.createHmac('sha256', 'WebAppData').update(BOT_TOKEN).digest();
-  const calc = crypto.createHmac('sha256', secret).update(dcs).digest('hex');
-  const a = Buffer.from(calc, 'hex'), b = Buffer.from(h, 'hex');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  const authDate = Number(params.get('auth_date') || 0);
-  if (Math.floor(Date.now() / 1000) - authDate > 86400) return null;
-  const user = JSON.parse(params.get('user') || '{}');
-  if (!user.id) return null;
-  return { user, startParam: params.get('start_param') || undefined };
-}
-
-function upsertUser(tg, startParam) {
-  let row = db.prepare('SELECT * FROM users WHERE tg_id = ?').get(tg.id);
-  const isAdmin = ADMIN_IDS.has(tg.id) ? 1 : 0;
-  if (!row) {
-    const refCode = crypto.randomBytes(4).toString('hex');
-    let refBy = null;
-    if (startParam && startParam.indexOf('ref_') === 0) {
-      const ref = db.prepare('SELECT id FROM users WHERE ref_code = ?').get(startParam.slice(4));
-      if (ref) refBy = ref.id;
-    }
-    const info = db.prepare('INSERT INTO users (tg_id, username, first_name, ref_code, ref_by, balance_points, balance_stars, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(tg.id, tg.username || null, tg.first_name || null, refCode, refBy, START_BAL_POINTS, START_BAL_STARS, isAdmin, now());
-    row = db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid);
-  } else {
-    db.prepare('UPDATE users SET username = ?, first_name = ?, is_admin = ? WHERE id = ?')
-      .run(tg.username || null, tg.first_name || null, isAdmin, row.id);
-    row = db.prepare('SELECT * FROM users WHERE id = ?').get(row.id);
-  }
-  return row;
-}
-
-function authMiddleware(req, res, next) {
-  const v = verifyInitData(req.header('x-telegram-init-data') || '');
-  if (!v) return res.status(401).json({ error: 'unauthorized' });
-  req.user = upsertUser(v.user, v.startParam);
-  if (req.user.banned) return res.status(403).json({ error: 'banned' });
-  next();
-}
-function adminOnly(req, res, next) {
-  if (!req.user || !req.user.is_admin) return res.status(403).json({ error: 'admin_only' });
-  next();
-}
-
-const authAdmin = adminOnly;
-const authUser = (req, res, next) => {
-  if (!req.user) return res.status(401).json({ error: 'unauthorized' });
-  next();
-};
-
-function notifyUser(userId, event, data) {
-  const set = userSockets.get(userId);
-  if (set) for (const s of set) { try { s.emit(event, data); } catch(e) {} }
-}
-function notifyAll(event, data) {
-  try { io.emit(event, data); } catch(e) {}
-}
-function pushBalance(userId) {
-  try {
-    const f = db.prepare('SELECT balance_stars, balance_points FROM users WHERE id = ?').get(userId);
-    if (f) notifyUser(userId, 'balance:update', { stars: f.balance_stars, points: f.balance_points });
-  } catch(e) {}
-}
-
-function debitAndNonce(userId, currency, amount) {
-  const col = currency === 'stars' ? 'balance_stars' : 'balance_points';
-  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-  if (!u) throw new Error('user_not_found');
-  if ((u[col] || 0) < amount) throw new Error('insufficient_balance');
-  const nonce = u.nonce + 1;
-  db.prepare('UPDATE users SET ' + col + ' = ' + col + ' - ?, nonce = ? WHERE id = ?').run(amount, nonce, userId);
-  pushBalance(userId);
-  return { clientSeed: u.client_seed, nonce };
-}
-function credit(userId, currency, amount) {
-  const col = currency === 'stars' ? 'balance_stars' : 'balance_points';
-  db.prepare('UPDATE users SET ' + col + ' = ' + col + ' + ? WHERE id = ?').run(amount, userId);
-  pushBalance(userId);
-}
-
-function openCase(userId, slug, currency) {
-  currency = currency === 'stars' ? 'stars' : 'points';
-  const c = db.prepare('SELECT * FROM cases WHERE slug = ? AND is_active = 1').get(slug);
-  if (!c) throw new Error('case_not_found');
-  const price = currency === 'stars' ? c.price_stars : c.price_points;
-  let items = db.prepare('SELECT * FROM case_items WHERE case_id = ?').all(c.id);
-  if (!items.length) throw new Error('empty_case');
-
-  if (slug === 'free24') {
-    const u = db.prepare('SELECT last_free24_at FROM users WHERE id = ?').get(userId);
-    const nowSec = now();
-    const last = (u && u.last_free24_at) || 0;
-    if (last && nowSec - last < 86400) {
-      const err = new Error('free24_cooldown');
-      err.wait = 86400 - (nowSec - last);
-      err.nextAt = last + 86400;
-      throw err;
+    if (currentGame === 'dice') {
+      paramsEl.innerHTML =
+        '<input id="diceTarget" type="number" min="2" max="98" value="50" style="width:70px;background:#05090f;border:1px solid var(--border);color:#fff;border-radius:9px;padding:8px 10px;font-size:12px" />' +
+        ' <span class="small">шанс &lt; target (2–98)</span>';
+    } else if (currentGame === 'plinko') {
+      paramsEl.innerHTML =
+        '<select id="plinkoRisk" style="background:#05090f;border:1px solid var(--border);color:#fff;border-radius:9px;padding:8px 10px;font-size:12px">' +
+        '<option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select>';
+    } else if (currentGame === 'mines') {
+      paramsEl.innerHTML =
+        '<input id="minesCount" type="number" min="3" max="24" value="3" style="width:70px;background:#05090f;border:1px solid var(--border);color:#fff;border-radius:9px;padding:8px 10px;font-size:12px" />' +
+        ' <span class="small">мин (3–24)</span>';
+    } else if (currentGame === 'crafts') {
+      paramsEl.innerHTML =
+        '<select id="craftsMode" style="background:#05090f;border:1px solid var(--border);color:#fff;border-radius:9px;padding:8px 10px;font-size:12px">' +
+        '<option value="safe">Safe ×3</option><option value="normal" selected>Normal ×5</option><option value="risky">Risky ×100</option></select>' +
+        ' <input id="craftsSlot" type="number" min="0" max="8" value="4" style="width:60px;background:#05090f;border:1px solid var(--border);color:#fff;border-radius:9px;padding:8px 10px;font-size:12px" />' +
+        ' <span class="small">слот 0–8</span>';
+    } else if (currentGame === 'race') {
+      paramsEl.innerHTML =
+        '<select id="raceChar" style="background:#05090f;border:1px solid var(--border);color:#fff;border-radius:9px;padding:8px 10px;font-size:12px">' +
+        '<option>Ice</option><option>Fire</option><option>Shadow</option><option>Storm</option><option>Leaf</option><option>Bolt</option></select>';
     }
   }
 
-  const rig = db.prepare('SELECT * FROM case_rigs WHERE case_id = ? AND active = 1 AND (user_id = ? OR user_id IS NULL OR user_id = 0) ORDER BY user_id DESC LIMIT 1').get(c.id, userId);
-  let win = null;
-  if (rig) {
-    if (rig.forced_item_id) {
-      const forced = items.find(it => it.id === rig.forced_item_id);
-      if (forced) win = forced;
-    } else if (rig.weights_json) {
-      let mult = {};
-      try { mult = JSON.parse(rig.weights_json) || {}; } catch {}
-      items = items.map(it => {
-        const m = Number(mult[it.rarity]);
-        return m > 0 ? Object.assign({}, it, { weight: Math.max(1, Math.round(it.weight * m)) }) : it;
+  function showResult(html, win) {
+    const res = document.getElementById('gmResult');
+    if (res) res.innerHTML = '<div class="' + (win ? 'win' : 'lose') + '" style="margin-top:12px">' + html + '</div>';
+    if (window.TollySFX) win ? TollySFX.win() : TollySFX.lose();
+  }
+  function showError(e) {
+    const res = document.getElementById('gmResult');
+    if (res) res.innerHTML = '<div class="lose" style="margin-top:10px">' + (typeof esc === 'function' ? esc(e.message) : e.message) + '</div>';
+  }
+  function getBet() {
+    const b = document.getElementById('gmBet');
+    const c = document.getElementById('gmCurrency');
+    return {
+      bet: b ? Math.max(0, Number(b.value) || 0) : 0,
+      currency: c ? c.value : 'points'
+    };
+  }
+
+  /* ---------------- Игры ---------------- */
+  async function playDice() {
+    const { bet, currency } = getBet();
+    const target = Number((document.getElementById('diceTarget') || {}).value || 50);
+    if (bet < 1) return showError({ message: 'Введи ставку' });
+    if (target < 2 || target > 98) return showError({ message: 'Target 2–98' });
+    try {
+      const d = await api('/api/games/dice', 'POST', { bet, currency, target });
+      showResult(
+        (d.win ? '✅ Roll ' + d.roll + ' &lt; ' + target + ' ×' + Number(d.multiplier).toFixed(2) + ' → +' + Number(d.payout).toFixed(2)
+               : '❌ Roll ' + d.roll + ' ≥ ' + target),
+        d.win
+      );
+      try { refreshMe(); } catch(e) {}
+    } catch(e) { showError(e); }
+  }
+
+  async function playPlinko() {
+    const { bet, currency } = getBet();
+    const risk = (document.getElementById('plinkoRisk') || {}).value || 'easy';
+    if (bet < 1) return showError({ message: 'Введи ставку' });
+    try {
+      const d = await api('/api/games/plinko', 'POST', { bet, currency, risk });
+      const win = Number(d.mult) >= 1;
+      showResult('Позиция ' + d.pos + ' ×' + Number(d.mult).toFixed(2) + ' → ' + Number(d.payout).toFixed(2), win);
+      try { refreshMe(); } catch(e) {}
+    } catch(e) { showError(e); }
+  }
+
+  async function playCrafts() {
+    const { bet, currency } = getBet();
+    const mode = (document.getElementById('craftsMode') || {}).value || 'normal';
+    const slot = Number((document.getElementById('craftsSlot') || {}).value || 0);
+    if (bet < 1) return showError({ message: 'Введи ставку' });
+    try {
+      const d = await api('/api/games/crafts', 'POST', { bet, currency, mode, slot });
+      showResult(
+        d.win ? '✅ Слот ' + d.slot + ' попал! ×' + d.multiplier + ' → +' + d.payout
+              : '❌ Победил слот ' + d.winningSlot + ' (твой ' + d.slot + ')',
+        d.win
+      );
+      try { refreshMe(); } catch(e) {}
+    } catch(e) { showError(e); }
+  }
+
+  async function playRace() {
+    const { bet, currency } = getBet();
+    const character = (document.getElementById('raceChar') || {}).value || 'Ice';
+    if (bet < 1) return showError({ message: 'Введи ставку' });
+    try {
+      const d = await api('/api/games/race', 'POST', { bet, currency, character });
+      showResult(
+        '🏁 Победитель: ' + d.winner + (d.win ? ' ×' + d.multiplier + ' → +' + d.payout : ''),
+        d.win
+      );
+      try { refreshMe(); } catch(e) {}
+    } catch(e) { showError(e); }
+  }
+
+  async function startMines() {
+    const { bet, currency } = getBet();
+    const mines = Number((document.getElementById('minesCount') || {}).value || 3);
+    if (bet < 1) return showError({ message: 'Введи ставку' });
+    if (mines < 3 || mines > 24) return showError({ message: 'Мин 3–24' });
+    try {
+      const d = await api('/api/games/mines/start', 'POST', { bet, currency, mines });
+      minesSession = { id: d.id, bet, currency, mines: d.mines, opened: [] };
+      renderMinesGrid();
+      try { refreshMe(); } catch(e) {}
+    } catch(e) { showError(e); }
+  }
+  function renderMinesGrid() {
+    const res = document.getElementById('gmResult');
+    if (!res || !minesSession) return;
+    let h = '<div class="mines-grid">';
+    for (let i = 0; i < 25; i++) h += '<div class="mine-cell" data-cell="' + i + '">💎</div>';
+    h += '</div><div class="row" style="justify-content:center;margin-top:10px">' +
+         '<button class="btn-orange" id="minesCashout" disabled>Забрать</button></div>';
+    res.innerHTML = h;
+    res.querySelectorAll('.mine-cell').forEach(function(cell) {
+      cell.addEventListener('click', function() { openMineCell(Number(cell.dataset.cell)); });
+    });
+    const co = document.getElementById('minesCashout');
+    if (co) co.addEventListener('click', cashoutMines);
+  }
+  async function openMineCell(cell) {
+    if (!minesSession) return;
+    const el = document.querySelector('.mine-cell[data-cell="' + cell + '"]');
+    if (!el || el.classList.contains('opened') || el.classList.contains('boom')) return;
+    try {
+      const d = await api('/api/games/mines/open', 'POST', { id: minesSession.id, cell });
+      if (d.boom) {
+        el.classList.add('boom'); el.textContent = '💥';
+        minesSession = null;
+        const res = document.getElementById('gmResult');
+        if (res) res.insertAdjacentHTML('beforeend', '<div class="lose">💥 Взрыв!</div>');
+        if (window.TollySFX) TollySFX.lose();
+      } else {
+        el.classList.add('opened'); el.textContent = '💎';
+        minesSession.opened.push(cell);
+        const co = document.getElementById('minesCashout');
+        if (co) { co.disabled = false; co.textContent = 'Забрать ' + Number(d.nextPayout || d.payout || 0).toFixed(2); }
+        if (window.TollySFX) TollySFX.tick();
+        if (d.autoCashout) {
+          minesSession = null;
+          const res = document.getElementById('gmResult');
+          if (res) res.insertAdjacentHTML('beforeend', '<div class="win">💰 Авто-выигрыш: +' + Number(d.payout || 0).toFixed(2) + '</div>');
+          if (window.TollySFX) TollySFX.win();
+        }
+      }
+      try { refreshMe(); } catch(e) {}
+    } catch(e) { showError(e); }
+  }
+  async function cashoutMines() {
+    if (!minesSession || !minesSession.opened.length) return;
+    try {
+      const d = await api('/api/games/mines/cashout', 'POST', { id: minesSession.id });
+      minesSession = null;
+      const res = document.getElementById('gmResult');
+      if (res) res.insertAdjacentHTML('beforeend', '<div class="win">💰 Забрано: +' + Number(d.payout || 0).toFixed(2) + ' (×' + Number(d.multiplier).toFixed(2) + ')</div>');
+      if (window.TollySFX) TollySFX.win();
+      try { refreshMe(); } catch(e) {}
+    } catch(e) { showError(e); }
+  }
+
+  /* ---------------- Rocket ---------------- */
+  function renderRocketState(d) {
+    if (!d) return;
+    const st = document.getElementById('rkStatus');
+    const mEl = document.getElementById('rocketMult');
+    if (d.phase === 'waiting') {
+      const sec = Math.max(0, Math.ceil((d.startAt - Date.now()) / 1000));
+      if (st) st.innerHTML = '<span class="win">⏳ Ставки через ' + sec + ' сек</span>';
+      if (mEl) { mEl.textContent = '1.00x'; mEl.classList.remove('crashed'); }
+    } else if (d.phase === 'running') {
+      if (st) st.innerHTML = '<span class="win">🚀 Летим!</span>';
+    }
+  }
+  function startRocket() {
+    if (!socket || !socket.connected) return alert('Нет соединения с сервером');
+    if (!rocketState || rocketState.phase !== 'waiting') return alert('Ставки принимаются только в фазе ожидания');
+    const betEl = document.getElementById('rkBet');
+    const curEl = document.getElementById('rkCurrency');
+    const autoEl = document.getElementById('rkAuto');
+    const amount = betEl ? Math.max(0, Number(betEl.value) || 0) : 0;
+    const currency = curEl ? curEl.value : 'points';
+    const auto = autoEl ? Number(autoEl.value) : 0;
+    if (amount < 1) return alert('Введи ставку');
+    socket.emit('rocket:bet', { amount: amount, currency: currency, autoCashout: auto > 1 ? auto : null });
+    const st = document.getElementById('rkStatus');
+    if (st) st.innerHTML = '<span class="win">Ставка принята, ждём старта...</span>';
+    try { refreshMe(); } catch(e) {}
+  }
+  function cashoutRocket() {
+    if (!socket || !socket.connected) return alert('Нет соединения с сервером');
+    if (!rocketState || rocketState.phase !== 'running') return alert('Сейчас не летим');
+    socket.emit('rocket:cashout');
+    const st = document.getElementById('rkStatus');
+    if (st) st.innerHTML = '<span class="win">Забираем...</span>';
+  }
+
+  /* ---------------- Backpack ---------------- */
+  async function loadBackpack() {
+    const box = document.getElementById('invList');
+    if (!box) return;
+    box.innerHTML = '<p class="small" style="text-align:center;padding:20px 0">Загрузка...</p>';
+    try {
+      const d = await api('/api/inventory');
+      const items = (d.items || []).filter(function(it) { return it.status === 'owned'; });
+      if (!items.length) {
+        box.innerHTML = '<p class="small" style="text-align:center;padding:30px 0">Инвентарь пуст</p>';
+        return;
+      }
+      box.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px">' +
+        items.map(function(it) {
+          const r = String(it.rarity || 'common').toLowerCase();
+          const locked = it.locked_reason === 'free24_conditions';
+          return '<div class="cc-item ' + r + '" style="padding:8px;' + (locked ? 'opacity:.85;position:relative' : '') + '">' +
+            (locked ? '<div style="position:absolute;top:4px;right:4px;background:rgba(255,184,0,.95);color:#1a0d00;border-radius:6px;padding:2px 6px;font-size:9px;font-weight:900;z-index:2">🔒 FREE24</div>' : '') +
+            '<div class="cc-pic" style="height:96px">' + skinHtml(it, null, null) + '</div>' +
+            '<b>' + esc(it.name) + '</b>' +
+            '<small>' + esc(r) + ' · ' + (it.price_points || 0) + ' pts</small>' +
+            (locked ? '<button class="btn-orange" style="width:100%;padding:6px;font-size:10px;margin-top:6px" onclick="requestWithdraw(' + it.id + ')">Вывести</button>' : '') +
+          '</div>';
+        }).join('') + '</div>';
+    } catch(e) {
+      box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>';
+    }
+  }
+
+  window.requestWithdraw = async function(invId) {
+    if (!confirm('Подать заявку на вывод скина? Админ проверит условия и подарит скин в Telegram.')) return;
+    try {
+      const d = await api('/api/free24/request-withdraw', 'POST', { inventoryId: invId });
+      alert('✅ Заявка #' + d.requestId + ' отправлена админу. Жди.');
+      try { loadBackpack(); } catch(e) {}
+    } catch(e) {
+      const map = {
+        not_subscribed: '❌ Ты не подписан на канал @TollyWorlds',
+        not_enough_refs: '❌ Не хватает приглашённых (нужно 3)',
+        already_requested: '⏳ Заявка уже подана, жди',
+        not_locked_item: '❌ Этот скин не заблокирован',
+        cannot_verify_subscription: '❌ Не удалось проверить подписку. Убедись что бот — админ канала.'
+      };
+      alert(map[e.message] || ('Ошибка: ' + e.message));
+    }
+  };
+
+  /* ---------------- Leaderboard ---------------- */
+  async function loadLeaderboard() {
+    const box = document.getElementById('lbList');
+    if (!box) return;
+    box.innerHTML = '<p class="small" style="text-align:center;padding:20px 0">Загрузка...</p>';
+    try {
+      const d = await api('/api/leaderboard');
+      const rows = d.rows || [];
+      if (!rows.length) { box.innerHTML = '<p class="small" style="text-align:center;padding:30px 0">Пока пусто</p>'; return; }
+      box.innerHTML = rows.map(function(r, i) {
+        return '<div class="admin-row" style="margin-bottom:8px">' +
+          '<b style="min-width:32px;color:var(--gold);font-family:Orbitron">#' + (i + 1) + '</b>' +
+          '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(r.username || 'anon') + '</span>' +
+          '<span style="color:var(--cyan);font-family:Orbitron;font-weight:900">' + Number(r.won || 0).toFixed(0) + '</span>' +
+        '</div>';
+      }).join('');
+    } catch(e) {
+      box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>';
+    }
+  }
+
+  window.renderGameParams = renderGameParams;
+  window.loadBackpack = loadBackpack;
+  window.loadLeaderboard = loadLeaderboard;
+
+  function wirePlayButton() {
+    const playBtn = document.getElementById('gmPlay');
+    if (!playBtn) return;
+    playBtn.onclick = function() {
+      if (currentGame === 'dice') playDice();
+      else if (currentGame === 'plinko') playPlinko();
+      else if (currentGame === 'mines') startMines();
+      else if (currentGame === 'crafts') playCrafts();
+      else if (currentGame === 'race') playRace();
+    };
+  }
+
+  /* ============================================================
+     ПРОФИЛЬ: 8 вкладок
+     ============================================================ */
+  function enhanceProfileModal() {
+    const body = document.getElementById('profileBody');
+    if (!body || body.__enhanced) return;
+    body.__enhanced = true;
+
+    const wrap = document.createElement('div');
+    wrap.innerHTML =
+      '<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px">' +
+        '<div style="display:flex;gap:4px;margin-bottom:12px;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none" id="pfTabs">' +
+          '<button data-tab="promo" class="dep-tab active" style="flex:1;min-width:85px">Промокод</button>' +
+          '<button data-tab="author" class="dep-tab" style="flex:1;min-width:70px">Автор</button>' +
+          '<button data-tab="free24" class="dep-tab" style="flex:1;min-width:70px">Free24</button>' +
+          '<button data-tab="daily" class="dep-tab" style="flex:1;min-width:65px">Daily</button>' +
+          '<button data-tab="spin" class="dep-tab" style="flex:1;min-width:65px">Колесо</button>' +
+          '<button data-tab="ref" class="dep-tab" style="flex:1;min-width:65px">Рефы</button>' +
+          '<button data-tab="achv" class="dep-tab" style="flex:1;min-width:70px">Ачивки</button>' +
+          '<button data-tab="hist" class="dep-tab" style="flex:1;min-width:70px">История</button>' +
+        '</div>' +
+        '<div id="pfTabBody"></div>' +
+      '</div>';
+    body.appendChild(wrap);
+
+    const tabs = wrap.querySelectorAll('#pfTabs button');
+    tabs.forEach(function(t) {
+      t.onclick = function() {
+        tabs.forEach(function(x) { x.classList.remove('active'); });
+        t.classList.add('active');
+        renderProfileTab(t.dataset.tab);
+      };
+    });
+    renderProfileTab('promo');
+  }
+
+  function renderProfileTab(tab) {
+    const box = document.getElementById('pfTabBody');
+    if (!box) return;
+    if (tab === 'promo') {
+      box.innerHTML =
+        '<label class="dep-label">Введи промокод</label>' +
+        '<div class="dep-custom"><input type="text" id="pfPromoInput" placeholder="TOLLY2025" style="text-transform:uppercase"></div>' +
+        '<button class="dep-cta" id="pfPromoBtn">Активировать</button>' +
+        '<div class="dep-note">Промокод можно активировать один раз. Если не работает — проверь срок/лимит.</div>';
+      box.querySelector('#pfPromoBtn').onclick = async function() {
+        const code = box.querySelector('#pfPromoInput').value.trim();
+        if (!code) return alert('Введи код');
+        try {
+          const d = await api('/api/promo/redeem-v2', 'POST', { code: code });
+          try { refreshMe(); } catch(e) {}
+          let msg = '✅ Промокод активирован:';
+          if (d.stars) msg += ' +' + d.stars + ' Stars';
+          if (d.points) msg += ' +' + d.points + ' Points';
+          if (d.item) msg += ' + ' + d.item.name;
+          alert(msg);
+          box.querySelector('#pfPromoInput').value = '';
+        } catch(e) {
+          const map = { not_found: 'Код не найден', limit_reached: 'Лимит исчерпан', expired: 'Срок истёк', already_used: 'Уже использован', empty: 'Пустой код' };
+          alert('❌ ' + (map[e.message] || e.message));
+        }
+      };
+    } else if (tab === 'author') {
+      box.innerHTML =
+        '<label class="dep-label">Код автора</label>' +
+        '<div class="dep-custom"><input type="text" id="pfAuthorInput" placeholder="AUTHOR2025" style="text-transform:uppercase"></div>' +
+        '<button class="dep-cta" id="pfAuthorBtn">Привязать / сменить</button>' +
+        '<div class="dep-note">Код автора можно сменить раз в 30 дней. После активации 5% с твоих депозитов идёт автору.</div>';
+      box.querySelector('#pfAuthorBtn').onclick = async function() {
+        const code = box.querySelector('#pfAuthorInput').value.trim();
+        if (!code) return alert('Введи код');
+        try {
+          await api('/api/author-code/redeem', 'POST', { code: code });
+          try { refreshMe(); } catch(e) {}
+          alert('✅ Код автора привязан');
+          box.querySelector('#pfAuthorInput').value = '';
+        } catch(e) {
+          const map = { not_found: 'Код не найден', empty: 'Пустой код', self_code: 'Нельзя использовать свой код', cooldown: 'Смена доступна раз в 30 дней' };
+          alert('❌ ' + (map[e.message] || e.message));
+        }
+      };
+    } else if (tab === 'free24') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadFree24Tab(box);
+    } else if (tab === 'daily') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadDailyTab(box);
+    } else if (tab === 'spin') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadSpinTab(box);
+    } else if (tab === 'ref') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadRefTab(box);
+    } else if (tab === 'achv') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadAchvTab(box);
+    } else if (tab === 'hist') {
+      box.innerHTML = '<p class="small">Загрузка...</p>';
+      loadHistTab(box);
+    }
+  }
+
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  /* ---------- FREE24 TAB ---------- */
+  async function loadFree24Tab(box) {
+    try {
+      const [d, my] = await Promise.all([
+        api('/api/free24/status'),
+        api('/api/free24/my-requests').catch(function() { return { rows: [] }; })
+      ]);
+      const cd = d.cooldown, c = d.conditions;
+      const waitStr = fmtTime(cd.wait || 0);
+      const next = cd.nextAt ? new Date(cd.nextAt * 1000).toLocaleString('ru-RU') : '—';
+
+      const lockedHtml = (d.lockedItems || []).length
+        ? d.lockedItems.map(function(it) {
+            const r = String(it.rarity || 'common').toLowerCase();
+            return '<div class="admin-row" style="margin:0 0 6px">' +
+              '<div style="width:44px;height:44px;border-radius:8px;overflow:hidden;background:#080d18;flex-shrink:0">' + skinHtml(it, null, null) + '</div>' +
+              '<div style="flex:1;min-width:0">' +
+                '<b style="display:block;color:#fff;font-size:12px">' + esc(it.name) + '</b>' +
+                '<small class="small">' + esc(r) + ' · ' + (it.price_points || 0) + ' pts</small>' +
+              '</div>' +
+              '<button class="btn-orange" style="padding:7px 10px;font-size:11px" onclick="requestWithdraw(' + it.id + ')">Вывести</button>' +
+            '</div>';
+          }).join('')
+        : '<p class="small" style="margin:0">Нет заблокированных скинов</p>';
+
+      const reqHtml = (my.rows || []).length
+        ? my.rows.map(function(r) {
+            const stColor = r.status === 'approved' ? 'approved' : (r.status === 'rejected' ? 'rejected' : 'pending');
+            const stLabel = r.status === 'approved' ? '✓ выдан' : (r.status === 'rejected' ? '✕ отказ' : '⏳ ждём');
+            return '<div class="dep-req" style="margin-bottom:6px">' +
+              '<span>' + esc(r.item_name) + ' <small style="opacity:.7">#' + r.id + '</small></span>' +
+              '<span class="st ' + stColor + '">' + stLabel + '</span>' +
+            '</div>';
+          }).join('')
+        : '<p class="small" style="margin:0">Заявок ещё нет</p>';
+
+      box.innerHTML =
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>⏱ Открытие Free 24h</h4>' +
+          '<p class="small" style="margin:0">' +
+            (cd.wait > 0 ? 'Следующее через <b style="color:var(--gold)">' + waitStr + '</b><br><span style="color:var(--muted)">' + next + '</span>' : '✅ Доступно сейчас') +
+          '</p>' +
+        '</div>' +
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>🔓 Условия для вывода скинов</h4>' +
+          '<div class="admin-row" style="margin:0 0 6px">' +
+            '<span style="flex:1">Подписка на <b style="color:var(--cyan)">' + esc(c.channel.handle) + '</b></span>' +
+            '<span class="st ' + (c.channel.subscribed ? 'approved' : 'pending') + '">' + (c.channel.subscribed ? '✓' : 'нет') + '</span>' +
+          '</div>' +
+          '<button class="btn-ghost" id="pfVerifySub" style="width:100%;margin-bottom:6px">Проверить подписку</button>' +
+          '<div class="admin-row" style="margin:0 0 6px">' +
+            '<span style="flex:1">Приглашено</span>' +
+            '<span class="st ' + (c.refs.ok ? 'approved' : 'pending') + '">' + c.refs.have + ' / ' + c.refs.required + '</span>' +
+          '</div>' +
+          '<a class="btn-ghost" href="https://t.me/TollyWorlds" target="_blank" style="display:block;text-align:center;text-decoration:none">📢 Открыть канал</a>' +
+          '<p class="small" style="margin:8px 0 0">NFT у рефов проверяет админ вручную — при подаче заявки.</p>' +
+        '</div>' +
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>🎁 Заблокированные скины (' + ((d.lockedItems || []).length) + ')</h4>' +
+          lockedHtml +
+        '</div>' +
+        '<div class="profile-section">' +
+          '<h4>📋 Мои заявки</h4>' +
+          reqHtml +
+        '</div>';
+
+      const btnV = box.querySelector('#pfVerifySub');
+      if (btnV) btnV.onclick = async function() {
+        btnV.disabled = true; btnV.textContent = 'Проверяем...';
+        try {
+          const r = await api('/api/free24/verify-subscription', 'POST', {});
+          alert(r.ok ? '✅ Подписка подтверждена' : '❌ Ты не подписан на @TollyWorlds');
+          loadFree24Tab(box);
+        } catch(e) { alert('Ошибка: ' + e.message); btnV.disabled = false; btnV.textContent = 'Проверить подписку'; }
+      };
+    } catch(e) {
+      box.innerHTML = '<p class="lose">Ошибка: ' + esc(e.message) + '</p>';
+    }
+  }
+
+  window.openFree24Modal = function() {
+    const root = document.getElementById('modalRoot');
+    if (!root) return;
+    root.innerHTML =
+      '<div class="modal-bg"><div class="modal-box profile-modal">' +
+        '<div class="modal-head"><h3>Free 24h</h3><button class="close-x" onclick="closeModal()">✕</button></div>' +
+        '<div id="pfTabBody" style="min-height:200px"><p class="small">Загрузка...</p></div>' +
+      '</div></div>';
+    loadFree24Tab(document.getElementById('pfTabBody'));
+  };
+
+  /* ---------- DAILY TAB ---------- */
+  async function loadDailyTab(box) {
+    try {
+      const d = await api('/api/daily/status');
+      box.innerHTML =
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>🎁 Ежедневная награда</h4>' +
+          '<div style="text-align:center;padding:16px 0">' +
+            '<div style="font-size:14px;color:var(--muted);margin-bottom:8px">День ' + d.nextDay + ' · Стрик ' + d.streak + (d.streak >= 30 ? ' (×5)' : d.streak >= 7 ? ' (×2)' : '') + '</div>' +
+            '<div style="font-size:32px;font-weight:900;font-family:Orbitron;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent">+' + d.nextReward.points + ' pts</div>' +
+          '</div>' +
+          (d.available
+            ? '<button class="dep-cta" id="pfDailyBtn">Забрать награду</button>'
+            : '<button class="dep-cta" disabled>Через ' + fmtTime(d.wait) + '</button>') +
+        '</div>' +
+        '<div class="profile-section">' +
+          '<h4>📈 Как работает</h4>' +
+          '<p class="small" style="margin:0;line-height:1.6">' +
+            '• Заходи каждый день — стрик растёт<br>' +
+            '• 7 дней подряд → ×2 к награде<br>' +
+            '• 30 дней подряд → ×5 к награде<br>' +
+            '• Пропустил день — стрик обнуляется' +
+          '</p>' +
+        '</div>';
+      const btn = box.querySelector('#pfDailyBtn');
+      if (btn) btn.onclick = async function() {
+        btn.disabled = true; btn.textContent = 'Забираем...';
+        try {
+          const r = await api('/api/daily/claim', 'POST', {});
+          try { refreshMe(); } catch(e) {}
+          alert('✅ +' + r.reward.points + ' pts! Стрик: ' + r.streak + ' дней');
+          loadDailyTab(box);
+        } catch(e) {
+          alert('Ошибка: ' + e.message);
+          loadDailyTab(box);
+        }
+      };
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ---------- SPIN TAB ---------- */
+  async function loadSpinTab(box) {
+    try {
+      const d = await api('/api/spin/status');
+      const sectors = d.sectors || [];
+      let wheelHtml = '<div style="position:relative;width:240px;height:240px;margin:20px auto">';
+      wheelHtml += '<div id="spinWheel" style="position:absolute;inset:0;border-radius:50%;border:4px solid rgba(255,44,245,.35);box-shadow:0 0 40px rgba(255,44,245,.3),inset 0 0 30px rgba(0,0,0,.8);overflow:hidden;transition:transform 4s cubic-bezier(.12,.82,.16,1)">';
+      const total = sectors.length;
+      const deg = 360 / total;
+      let cg = 'conic-gradient(';
+      sectors.forEach(function(s, i) {
+        cg += s.color + ' ' + (i * deg) + 'deg, ' + s.color + ' ' + ((i + 1) * deg) + 'deg' + (i < total - 1 ? ', ' : '');
+      });
+      cg += ')';
+      wheelHtml += '<div style="position:absolute;inset:0;background:' + cg + '"></div>';
+      wheelHtml += '<div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:64px;height:64px;border-radius:50%;background:var(--grad);display:flex;align-items:center;justify-content:center;font-family:Orbitron;font-weight:900;color:#fff;font-size:11px;box-shadow:0 0 22px rgba(255,44,245,.6);z-index:2">SPIN</div>';
+      wheelHtml += '</div>';
+      wheelHtml += '<div style="position:absolute;top:-6px;left:50%;transform:translateX(-50%);width:0;height:0;border-left:14px solid transparent;border-right:14px solid transparent;border-top:22px solid #ffb800;filter:drop-shadow(0 0 10px #ffb800);z-index:3"></div>';
+      wheelHtml += '</div>';
+
+      box.innerHTML =
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>🎡 Колесо фортуны</h4>' +
+          wheelHtml +
+          '<div id="spinResult" style="text-align:center;font-weight:900;margin-top:10px;min-height:22px"></div>' +
+          (d.available
+            ? '<button class="dep-cta" id="pfSpinBtn" style="margin-top:10px">Крутить бесплатно</button>'
+            : '<button class="dep-cta" disabled style="margin-top:10px">Через ' + fmtTime(d.wait) + '</button>') +
+        '</div>' +
+        '<div class="profile-section">' +
+          '<h4>🎁 Что можно выиграть</h4>' +
+          '<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px;font-size:11px">' +
+            sectors.map(function(s) { return '<div style="padding:6px;background:rgba(255,255,255,.04);border-radius:8px;border-left:3px solid ' + s.color + '">' + s.label + '</div>'; }).join('') +
+          '</div>' +
+        '</div>';
+      const btn = box.querySelector('#pfSpinBtn');
+      if (btn) btn.onclick = async function() {
+        btn.disabled = true; btn.textContent = 'Крутим...';
+        try {
+          const r = await api('/api/spin/spin', 'POST', {});
+          const wheel = document.getElementById('spinWheel');
+          const total = sectors.length;
+          const deg = 360 / total;
+          const targetAngle = -(r.index * deg) + (360 * 5) - (deg / 2);
+          if (wheel) {
+            wheel.style.transform = 'rotate(0deg)';
+            void wheel.offsetWidth;
+            wheel.style.transform = 'rotate(' + targetAngle + 'deg)';
+          }
+          setTimeout(function() {
+            const res = document.getElementById('spinResult');
+            if (res) {
+              const s = r.sector;
+              const txt = s.amount > 0 ? (s.type === 'stars' ? '+' + s.amount + ' ⭐' : '+' + s.amount + ' pts') : 'Пусто';
+              res.innerHTML = '<span style="color:' + s.color + ';font-size:16px">' + txt + '</span>';
+            }
+            try { refreshMe(); } catch(e) {}
+            if (window.TollySFX) r.sector.amount > 0 ? TollySFX.win() : TollySFX.lose();
+            setTimeout(function() { loadSpinTab(box); }, 2500);
+          }, 4100);
+        } catch(e) {
+          alert('Ошибка: ' + e.message);
+          loadSpinTab(box);
+        }
+      };
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ---------- REFERRAL TAB ---------- */
+  async function loadRefTab(box) {
+    try {
+      const d = await api('/api/referral/info');
+      box.innerHTML =
+        '<div class="profile-section" style="margin-bottom:10px">' +
+          '<h4>👥 Реферальная программа</h4>' +
+          '<div class="profile-stats" style="margin-bottom:10px">' +
+            '<div class="profile-stat"><div class="ps-lbl">Рефов</div><div class="ps-val">' + d.refs + '</div></div>' +
+            '<div class="profile-stat"><div class="ps-lbl">Заработано ⭐</div><div class="ps-val">' + d.earnedStars + '</div></div>' +
+            '<div class="profile-stat"><div class="ps-lbl">Заработано pts</div><div class="ps-val">' + d.earnedPoints + '</div></div>' +
+          '</div>' +
+          '<label class="dep-label">Твой код</label>' +
+          '<div class="dep-custom"><input type="text" readonly value="' + esc(d.refCode) + '" onclick="this.select()" /></div>' +
+          (d.refLink ? (
+            '<label class="dep-label">Ссылка для приглашения</label>' +
+            '<div class="dep-custom"><input type="text" readonly value="' + esc(d.refLink) + '" onclick="this.select()" /></div>' +
+            '<button class="dep-cta" id="pfCopyRefLink">Скопировать ссылку</button>'
+          ) : '<p class="small">Ссылка появится после настройки bot_username в настройках</p>') +
+          '<div class="dep-note">Ты получаешь <b>5% от каждого депозита</b> своих рефов навсегда.</div>' +
+        '</div>';
+      const cpBtn = box.querySelector('#pfCopyRefLink');
+      if (cpBtn) cpBtn.onclick = function() {
+        try { navigator.clipboard.writeText(d.refLink); cpBtn.textContent = '✓ Скопировано'; } catch(e) {}
+      };
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ---------- ACHIEVEMENTS TAB ---------- */
+  async function loadAchvTab(box) {
+    try {
+      const d = await api('/api/achievements');
+      const list = d.achievements || [];
+      const unlocked = list.filter(function(a) { return a.unlocked; }).length;
+      box.innerHTML =
+        '<div class="profile-section">' +
+          '<h4>🏆 Достижения (' + unlocked + ' / ' + list.length + ')</h4>' +
+          '<div style="display:flex;flex-direction:column;gap:6px">' +
+            list.map(function(a) {
+              return '<div class="admin-row" style="margin:0;opacity:' + (a.unlocked ? 1 : 0.65) + '">' +
+                '<span style="font-size:22px">' + (a.unlocked ? '🏆' : '🔒') + '</span>' +
+                '<div style="flex:1">' +
+                  '<b style="display:block;color:#fff;font-size:12px">' + esc(a.name) + '</b>' +
+                  '<small class="small">' + esc(a.desc) + '</small>' +
+                '</div>' +
+                '<span style="color:var(--gold);font-family:Orbitron;font-weight:900;font-size:12px">+' + a.points + ' pts</span>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>';
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ---------- HISTORY TAB ---------- */
+  async function loadHistTab(box) {
+    try {
+      const d = await api('/api/history');
+      const rows = d.rows || [];
+      if (!rows.length) {
+        box.innerHTML = '<p class="small" style="text-align:center;padding:20px 0">Пока нет истории</p>';
+        return;
+      }
+      box.innerHTML =
+        '<div class="profile-section">' +
+          '<h4>📜 Последние 50 игр</h4>' +
+          '<div style="max-height:400px;overflow-y:auto">' +
+            rows.map(function(r) {
+              const win = r.payout > 0;
+              const date = new Date(r.created_at * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+              return '<div class="dep-req" style="margin-bottom:4px;font-size:11px">' +
+                '<span>' + esc(r.game) + ' · ' + r.bet + ' ' + (r.currency === 'stars' ? '⭐' : '🪙') + '</span>' +
+                '<span style="color:' + (win ? 'var(--green)' : 'var(--red)') + ';font-weight:800">' + (win ? '+' + Number(r.payout).toFixed(0) : '−') + '</span>' +
+                '<span class="small" style="margin-left:8px">' + date + '</span>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>';
+    } catch(e) { box.innerHTML = '<p class="lose">' + esc(e.message) + '</p>'; }
+  }
+
+  /* ============================================================
+     MULTI-OPEN: кнопки ×5 / ×10 в модалке кейса
+     ============================================================ */
+  function enhanceCaseModal() {
+    const modal = document.querySelector('.modal-box');
+    if (!modal) return;
+    if (modal.querySelector('.multi-open-row')) return;
+    const doOpenBtn = modal.querySelector('#doOpenBtn');
+    if (!doOpenBtn) return;
+    const wrap = document.createElement('div');
+    wrap.className = 'multi-open-row';
+    wrap.style.cssText = 'display:flex;gap:6px;justify-content:center;margin-top:10px;flex-wrap:wrap';
+    wrap.innerHTML =
+      '<button class="btn-ghost" data-count="5" style="padding:8px 14px;font-size:12px">×5</button>' +
+      '<button class="btn-ghost" data-count="10" style="padding:8px 14px;font-size:12px">×10</button>';
+    doOpenBtn.parentElement.appendChild(wrap);
+    wrap.querySelectorAll('button').forEach(function(btn) {
+      btn.onclick = async function() {
+        if (!currentOpenCase) return;
+        const count = Number(btn.dataset.count);
+        btn.disabled = true;
+        const orig = btn.textContent;
+        btn.textContent = '...';
+        try {
+          const d = await api('/api/cases/' + currentOpenCase.slug + '/open-multi', 'POST', { currency: currentOpenCase.currency, count: count });
+          try { refreshMe(); } catch(e) {}
+          const res = document.getElementById('openResult');
+          if (res && d.results) {
+            const html = d.results.map(function(r) {
+              const w = r.item || {};
+              const rr = String(w.rarity || 'common').toLowerCase();
+              return '<div class="result-banner ' + rr + '" style="margin-top:8px;padding:10px">' +
+                '<div class="rb-pic" style="width:56px;height:56px">' + skinHtml(w, currentOpenCase.slug, null) + '</div>' +
+                '<div class="rb-info"><b style="font-size:13px">' + esc(w.name || 'Skin') + '</b><small>' + esc(rr) + '</small></div>' +
+              '</div>';
+            }).join('');
+            res.innerHTML = '<div style="max-height:300px;overflow-y:auto;margin-top:10px">' + html + '</div>';
+          }
+          btn.disabled = false;
+          btn.textContent = orig;
+        } catch(e) {
+          alert('Ошибка: ' + e.message);
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      };
+    });
+  }
+
+  function wrapCaseModal() {
+    if (typeof window.openCaseModal !== 'function') return;
+    if (window.openCaseModal.__wrapped) return;
+    const orig = window.openCaseModal;
+    window.openCaseModal = async function() {
+      await orig.apply(this, arguments);
+      setTimeout(enhanceCaseModal, 300);
+    };
+    window.openCaseModal.__wrapped = true;
+  }
+
+  /* === Оборачиваем openProfileModal === */
+  function wrapProfile() {
+    if (typeof window.openProfileModal !== 'function') return;
+    if (window.openProfileModal.__wrapped) return;
+    const orig = window.openProfileModal;
+    const wrapped = async function() {
+      await orig.apply(this, arguments);
+      let tries = 0;
+      const t = setInterval(function() {
+        const b = document.getElementById('profileBody');
+        if (b && b.querySelector('.profile-stats')) {
+          clearInterval(t);
+          enhanceProfileModal();
+        }
+        if (++tries > 30) clearInterval(t);
+      }, 100);
+    };
+    wrapped.__wrapped = true;
+    window.openProfileModal = wrapped;
+
+    const pb = document.getElementById('profileBtn');
+    if (pb) pb.onclick = wrapped;
+  }
+
+  /* === Обработка free24_cooldown === */
+  function wrapApi() {
+    if (typeof window.api !== 'function') return;
+    if (window.api.__wrapped) return;
+    const orig = window.api;
+    window.api = async function(path, method, body) {
+      try {
+        return await orig.apply(this, arguments);
+      } catch(e) {
+        if (e.message === 'free24_cooldown') {
+          try {
+            const r = await fetch('/api/free24/status', {
+              headers: { 'x-telegram-init-data': (typeof initDataHeader === 'function' ? initDataHeader() : '') }
+            });
+            if (r.ok) {
+              const d = await r.json();
+              const wait = (d.cooldown && d.cooldown.wait) || 0;
+              alert('⏳ Free 24h откроется через ' + fmtTime(wait));
+            } else {
+              alert('⏳ Free 24h ещё на кулдауне');
+            }
+          } catch(err) { alert('⏳ Free 24h ещё на кулдауне'); }
+          throw new Error('Free 24h ещё не готово, попробуй позже');
+        }
+        throw e;
+      }
+    };
+    window.api.__wrapped = true;
+  }
+
+  /* === Бейдж на карточке free24 === */
+  function wrapLoadCases() {
+    if (typeof window.loadCases !== 'function') return;
+    if (window.loadCases.__wrapped) return;
+    const orig = window.loadCases;
+    window.loadCases = async function() {
+      await orig.apply(this, arguments);
+      try { await decorateFree24Cards(); } catch(e) {}
+    };
+    window.loadCases.__wrapped = true;
+  }
+
+  async function decorateFree24Cards() {
+    try {
+      const d = await api('/api/free24/status');
+      const wait = (d.cooldown && d.cooldown.wait) || 0;
+      document.querySelectorAll('.case-card[data-slug="free24"]').forEach(function(card) {
+        let badge = card.querySelector('.free24-badge');
+        if (!badge) {
+          badge = document.createElement('div');
+          badge.className = 'free24-badge';
+          badge.style.cssText = 'position:absolute;top:10px;right:10px;background:rgba(255,184,0,.95);color:#1a0d00;border-radius:8px;padding:4px 8px;font-size:10px;font-weight:900;letter-spacing:.5px;z-index:5;box-shadow:0 0 16px rgba(255,184,0,.6)';
+          card.style.position = 'relative';
+          card.appendChild(badge);
+        }
+        if (wait > 0) {
+          badge.textContent = '⏳ ' + fmtTime(wait);
+          badge.style.background = 'rgba(120,160,255,.9)';
+          badge.style.color = '#fff';
+        } else {
+          badge.textContent = '✓ Доступно';
+          badge.style.background = 'rgba(34,255,156,.95)';
+          badge.style.color = '#062';
+        }
+      });
+    } catch(e) {}
+  }
+
+  /* ---------------- Init ---------------- */
+  function init() {
+    wrapApi();
+    wrapBalanceUI();
+    restoreCache();
+    connectSocket();
+    wrapProfile();
+    wrapLoadCases();
+    wrapCaseModal();
+
+    const rkBet = document.getElementById('rkBetBtn');
+    const rkCash = document.getElementById('rkCashBtn');
+    if (rkBet) rkBet.onclick = startRocket;
+    if (rkCash) rkCash.onclick = cashoutRocket;
+
+    const tabs = document.getElementById('gameTabs');
+    if (tabs) {
+      tabs.querySelectorAll('button').forEach(function(b) {
+        b.addEventListener('click', function() {
+          tabs.querySelectorAll('button').forEach(function(x) { x.classList.remove('active'); });
+          b.classList.add('active');
+          renderGameParams(b.dataset.game);
+        });
       });
     }
-  }
+    wirePlayButton();
 
-  const { clientSeed, nonce } = debitAndNonce(userId, currency, price);
-  const seed = randSeed(), seedHash = hash(seed);
-  const r = hmacFloat(seed, clientSeed, nonce);
-  if (!win) win = weightedPick(items, r);
-
-  const reel = [];
-  for (let i = 0; i < 60; i++) reel.push(i === 50 ? win : items[Math.floor(Math.random() * items.length)]);
-
-  const lockedReason = slug === 'free24' ? 'free24_conditions' : null;
-  db.prepare('INSERT INTO inventory (user_id, item_id, name, rarity, price_points, price_stars, image, status, locked_reason, acquired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, win.id, win.name, win.rarity, win.price_points, win.price_stars || 0, win.image || '/images/items/' + win.rarity + '.png', 'owned', lockedReason, now());
-
-  if (slug === 'free24') {
-    db.prepare('UPDATE users SET last_free24_at = ? WHERE id = ?').run(now(), userId);
-  }
-
-  db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'case', price, currency, 0, 0, JSON.stringify({ slug, item: win.name, rarity: win.rarity, image: win.image, locked: !!lockedReason }), seed, seedHash, clientSeed, nonce, now());
-
-  try {
-    const uname = db.prepare('SELECT username FROM users WHERE id = ?').get(userId);
-    notifyAll('live:drop', { username: uname && uname.username, result: JSON.stringify({ slug, item: win.name, rarity: win.rarity, image: win.image }) });
-  } catch(e) {}
-
-  const isRareAnim = (win.rarity === 'mythic' || win.rarity === 'legendary') || Math.random() < 0.01;
-  return { item: win, reel, rollIndex: 50, serverSeed: seed, serverSeedHash: seedHash, rareAnim: isRareAnim, locked: !!lockedReason };
-}
-
-function playDice(userId, currency, bet, target) {
-  if (target < 2 || target > 98) throw new Error('bad_target');
-  const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
-  const seed = randSeed(), seedHash = hash(seed);
-  const roll = Math.floor(hmacFloat(seed, clientSeed, nonce) * 10000) / 100;
-  const win = roll < target;
-  const mult = win ? 97 / target : 0;
-  const payout = win ? bet * mult : 0;
-  if (payout) credit(userId, currency, payout);
-  db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'dice', bet, currency, payout, mult, JSON.stringify({ target, roll, win }), seed, seedHash, clientSeed, nonce, now());
-  return { roll, win, multiplier: mult, payout, serverSeed: seed, serverSeedHash: seedHash };
-}
-
-const PLINKO = { easy: [5.6,2.1,1.1,1,0.5,1,1.1,2.1,5.6], medium: [13,3,1.3,0.7,0.4,0.7,1.3,3,13], hard: [29,4,1.5,0.3,0.2,0.3,1.5,4,29] };
-function playPlinko(userId, currency, bet, risk) {
-  const table = PLINKO[risk]; if (!table) throw new Error('bad_risk');
-  const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
-  const seed = randSeed(), seedHash = hash(seed);
-  let pos = 0; const pathArr = [];
-  for (let i = 0; i < 8; i++) { const bit = hmacInt(seed, clientSeed, nonce * 100 + i, 2); pathArr.push(bit); pos += bit; }
-  const mult = table[pos], payout = bet * mult;
-  credit(userId, currency, payout);
-  db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'plinko', bet, currency, payout, mult, JSON.stringify({ risk, pos }), seed, seedHash, clientSeed, nonce, now());
-  return { pos, path: pathArr, mult, payout, serverSeed: seed, serverSeedHash: seedHash };
-}
-
-function playUpgrade(userId, currency, bet, targetMult) {
-  if (targetMult < 1.1 || targetMult > 100) throw new Error('bad_mult');
-  const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
-  const seed = randSeed(), seedHash = hash(seed);
-  const chance = 0.97 / targetMult;
-  const roll = hmacFloat(seed, clientSeed, nonce);
-  const win = roll < chance, payout = win ? bet * targetMult : 0;
-  if (payout) credit(userId, currency, payout);
-  db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'upgrade', bet, currency, payout, win ? targetMult : 0, JSON.stringify({ targetMult, roll, win }), seed, seedHash, clientSeed, nonce, now());
-  return { win, roll, chance, multiplier: win ? targetMult : 0, payout, serverSeed: seed, serverSeedHash: seedHash };
-}
-
-const CRAFTS = { safe: { mult: 3, chance: 0.97 / 3 }, normal: { mult: 5, chance: 0.97 / 5 }, risky: { mult: 100, chance: 0.97 / 100 } };
-function playCrafts(userId, currency, bet, mode, slot) {
-  const cfg = CRAFTS[mode]; if (!cfg) throw new Error('bad_mode');
-  const s = Number(slot); if (isNaN(s) || s < 0 || s > 8) throw new Error('bad_slot');
-  const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
-  const seed = randSeed(), seedHash = hash(seed);
-  const winningSlot = hmacInt(seed, clientSeed, nonce, 9);
-  const win = s === winningSlot, payout = win ? bet * cfg.mult : 0;
-  if (payout) credit(userId, currency, payout);
-  db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'crafts', bet, currency, payout, win ? cfg.mult : 0, JSON.stringify({ mode, slot: s, winningSlot, win }), seed, seedHash, clientSeed, nonce, now());
-  return { win, slot: s, winningSlot, multiplier: win ? cfg.mult : 0, payout, serverSeed: seed, serverSeedHash: seedHash };
-}
-
-const RACE_CHARS = ['Ice','Fire','Shadow','Storm','Leaf','Bolt'];
-function playRace(userId, currency, bet, character) {
-  if (RACE_CHARS.indexOf(character) === -1) throw new Error('bad_character');
-  const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
-  const seed = randSeed(), seedHash = hash(seed);
-  const order = RACE_CHARS.slice();
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = hmacInt(seed, clientSeed, nonce * 10 + i, i + 1);
-    [order[i], order[j]] = [order[j], order[i]];
-  }
-  const winner = order[0];
-  const win = winner === character, mult = win ? 5.5 : 0;
-  const payout = win ? bet * mult : 0;
-  if (payout) credit(userId, currency, payout);
-  db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'race', bet, currency, payout, mult, JSON.stringify({ character, winner, order }), seed, seedHash, clientSeed, nonce, now());
-  return { winner, order, win, multiplier: mult, payout, serverSeed: seed, serverSeedHash: seedHash };
-}
-
-const minesSessions = new Map();
-function minesMult(mines, opened) {
-  if (opened === 0) return 1;
-  const safe = 25 - mines; let prob = 1;
-  for (let i = 0; i < opened; i++) prob *= (safe - i) / (25 - i);
-  return Math.floor((0.97 / prob) * 100) / 100;
-}
-function minesStart(userId, currency, bet, minesCount) {
-  const m = Number(minesCount);
-  if (m < 3 || m > 24) throw new Error('bad_mines');
-  const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
-  const seed = randSeed(), seedHash = hash(seed);
-  const positions = Array.from({ length: 25 }, (_, i) => i);
-  for (let i = 24; i > 0; i--) {
-    const j = hmacInt(seed, clientSeed, nonce * 100 + i, i + 1);
-    [positions[i], positions[j]] = [positions[j], positions[i]];
-  }
-  const mineSet = positions.slice(0, m);
-  const id = crypto.randomBytes(8).toString('hex');
-  minesSessions.set(id, { id, userId, currency, bet, mines: m, mineSet, opened: [], seed, seedHash, clientSeed, nonce, active: true });
-  return { id, mines: m, bet };
-}
-function minesOpen(userId, id, cell) {
-  const s = minesSessions.get(id);
-  if (!s || s.userId !== userId || !s.active) throw new Error('session_not_found');
-  if (s.opened.indexOf(cell) !== -1) throw new Error('already_opened');
-  if (s.mineSet.indexOf(cell) !== -1) {
-    s.active = false;
-    db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(userId, 'mines', s.bet, s.currency, 0, 0, JSON.stringify({ boom: true, cell, mines: s.mines }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
-    minesSessions.delete(id);
-    return { boom: true, cell, mineSet: s.mineSet, payout: 0 };
-  }
-  s.opened.push(cell);
-  const mult = minesMult(s.mines, s.opened.length);
-  const payout = s.bet * mult;
-  if (s.opened.length === 25 - s.mines) {
-    s.active = false;
-    credit(userId, s.currency, payout);
-    db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(userId, 'mines', s.bet, s.currency, payout, mult, JSON.stringify({ win: true, auto: true }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
-    minesSessions.delete(id);
-    return { safe: true, cell, multiplier: mult, payout, autoCashout: true };
-  }
-  return { safe: true, cell, multiplier: mult, nextPayout: payout };
-}
-function minesCashout(userId, id) {
-  const s = minesSessions.get(id);
-  if (!s || s.userId !== userId || !s.active) throw new Error('session_not_found');
-  if (!s.opened.length) throw new Error('nothing_opened');
-  s.active = false;
-  const mult = minesMult(s.mines, s.opened.length);
-  const payout = s.bet * mult;
-  credit(userId, s.currency, payout);
-  db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'mines', s.bet, s.currency, payout, mult, JSON.stringify({ win: true }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
-  minesSessions.delete(id);
-  return { payout, multiplier: mult };
-}
-
-const app = express();
-app.use(express.json({ limit: '1mb' }));
-app.use(express.static(path.join(__dirname, 'public')));
-
-app.get('/api/public/cases', (_req, res) => {
-  res.json({ cases: db.prepare('SELECT * FROM cases WHERE is_active = 1 ORDER BY price_points').all() });
-});
-app.get('/api/public/live-drops', (_req, res) => {
-  const drops = db.prepare("SELECT g.created_at, g.result, u.username FROM games_history g JOIN users u ON u.id = g.user_id WHERE g.game = 'case' ORDER BY g.id DESC LIMIT 20").all();
-  res.json({ drops });
-});
-app.get('/api/public/wallets', (_req, res) => {
-  res.json({
-    ton: getSetting('wallet_ton') || '',
-    gram: getSetting('wallet_gram') || '',
-    crypto: getSetting('wallet_crypto') || ''
-  });
-});
-
-app.use('/api', (req, res, next) => req.path.indexOf('/public') === 0 ? next() : authMiddleware(req, res, next));
-
-app.get('/api/me', (req, res) => res.json({ user: req.user }));
-
-app.get('/api/items', (_req, res) => {
-  const items = db.prepare('SELECT ci.*, c.slug AS case_slug FROM case_items ci JOIN cases c ON c.id = ci.case_id WHERE ci.price_points > 0 ORDER BY ci.id DESC').all();
-  res.json({ items });
-});
-
-app.get('/api/cases/:slug/items', (req, res) => {
-  const c = db.prepare('SELECT * FROM cases WHERE slug = ?').get(req.params.slug);
-  if (!c) return res.status(404).json({ error: 'not_found' });
-  res.json({ case: c, items: db.prepare('SELECT * FROM case_items WHERE case_id = ?').all(c.id) });
-});
-app.post('/api/cases/:slug/open', (req, res) => {
-  try { res.json(openCase(req.user.id, req.params.slug, req.body.currency)); }
-  catch (e) {
-    if (e.message === 'free24_cooldown') return res.status(429).json({ error: 'free24_cooldown', wait: e.wait, nextAt: e.nextAt });
-    res.status(400).json({ error: e.message });
-  }
-});
-
-app.post('/api/games/dice', (req, res) => { try { res.json(playDice(req.user.id, req.body.currency, +req.body.bet, +req.body.target)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/plinko', (req, res) => { try { res.json(playPlinko(req.user.id, req.body.currency, +req.body.bet, req.body.risk)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/upgrade', (req, res) => { try { res.json(playUpgrade(req.user.id, req.body.currency, +req.body.bet, +req.body.targetMult)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/crafts', (req, res) => { try { res.json(playCrafts(req.user.id, req.body.currency, +req.body.bet, req.body.mode, +req.body.slot)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/race', (req, res) => { try { res.json(playRace(req.user.id, req.body.currency, +req.body.bet, req.body.character)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/mines/start', (req, res) => { try { res.json(minesStart(req.user.id, req.body.currency, +req.body.bet, +req.body.mines)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/mines/open', (req, res) => { try { res.json(minesOpen(req.user.id, req.body.id, +req.body.cell)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/mines/cashout', (req, res) => { try { res.json(minesCashout(req.user.id, req.body.id)); } catch (e) { res.status(400).json({ error: e.message }); } });
-
-app.post('/api/games/upgrade-v2', (req, res) => {
-  try {
-    const userId = req.user.id;
-    const targetItemId = Number(req.body.targetItemId);
-    const itemIds = Array.isArray(req.body.itemIds) ? req.body.itemIds.map(Number).filter(Boolean) : [];
-    const balAmt = Math.max(0, Number(req.body.balanceAmount) || 0);
-    const currency = req.body.balanceCurrency === 'stars' ? 'stars' : 'points';
-
-    const target = db.prepare('SELECT * FROM case_items WHERE id = ?').get(targetItemId);
-    if (!target) return res.status(400).json({ error: 'target_not_found' });
-    const targetValue = target.price_points || 0;
-    if (targetValue <= 0) return res.status(400).json({ error: 'target_no_price' });
-
-    let itemsValue = 0;
-    const ownedItems = [];
-    for (const id of itemIds) {
-      const it = db.prepare('SELECT * FROM inventory WHERE id = ? AND user_id = ? AND status = ?').get(id, userId, 'owned');
-      if (!it) return res.status(400).json({ error: 'item_not_owned' });
-      if (it.locked_reason === 'free24_conditions') return res.status(400).json({ error: 'item_locked_free24' });
-      ownedItems.push(it);
-      itemsValue += it.price_points || 0;
-    }
-
-    const balInPoints = currency === 'stars' ? balAmt * 10 : balAmt;
-    const totalValue = itemsValue + balInPoints;
-    if (totalValue <= 0) return res.status(400).json({ error: 'no_value' });
-
-    const chance = Math.min(0.95, totalValue / targetValue);
-    const { clientSeed, nonce } = debitAndNonce(userId, currency, balAmt);
-
-    for (const it of ownedItems) {
-      db.prepare('UPDATE inventory SET status = ? WHERE id = ?').run('upgraded', it.id);
-    }
-
-    const seed = randSeed(), seedHash = hash(seed);
-    const roll = hmacFloat(seed, clientSeed, nonce);
-    const win = roll < chance;
-
-    if (win) {
-      db.prepare('INSERT INTO inventory (user_id, item_id, name, rarity, price_points, price_stars, image, status, acquired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(userId, target.id, target.name, target.rarity, target.price_points, target.price_stars || 0, target.image, 'owned', now());
-    }
-
-    db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(userId, 'upgrade-v2', totalValue, 'points', win ? targetValue : 0, win ? targetValue / totalValue : 0,
-           JSON.stringify({ targetItemId, win, chance: +chance.toFixed(4), totalValue, targetValue }),
-           seed, seedHash, clientSeed, nonce, now());
-
-    res.json({ roll, win, target, chance, totalValue, targetValue });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get('/api/inventory', (req, res) => {
-  res.json({ items: db.prepare('SELECT * FROM inventory WHERE user_id = ? ORDER BY id DESC').all(req.user.id) });
-});
-app.post('/api/inventory/:id/sell', (req, res) => {
-  const item = db.prepare('SELECT * FROM inventory WHERE id = ? AND user_id = ? AND status = ?').get(req.params.id, req.user.id, 'owned');
-  if (!item) return res.status(404).json({ error: 'not_found' });
-  if (item.locked_reason === 'free24_conditions') return res.status(400).json({ error: 'item_locked_free24' });
-  db.prepare('UPDATE inventory SET status = ? WHERE id = ?').run('sold', item.id);
-  const currency = req.body.currency === 'stars' ? 'stars' : 'points';
-  const amt = currency === 'stars' ? (item.price_stars || 0) : item.price_points;
-  credit(req.user.id, currency, amt);
-  res.json({ ok: true, amount: amt, currency });
-});
-app.get('/api/leaderboard', (_req, res) => {
-  const rows = db.prepare('SELECT u.username, COALESCE(SUM(g.payout),0) won, COUNT(*) games FROM games_history g JOIN users u ON u.id = g.user_id GROUP BY g.user_id ORDER BY won DESC LIMIT 50').all();
-  res.json({ rows });
-});
-
-let bot = null;
-app.post('/api/stars/invoice', async (req, res) => {
-  try {
-    if (!bot) return res.status(400).json({ error: 'bot_not_configured' });
-    const amount = Math.max(1, Math.floor(Number(req.body.amount) || 0));
-    if (amount < 1 || amount > 100000) return res.status(400).json({ error: 'bad_amount' });
-    const payload = JSON.stringify({ userId: req.user.id, amount, ts: Date.now() });
-    const link = await bot.api.createInvoiceLink(
-      'Tolly Gift Stars', 'Пополнение баланса на ' + amount + ' Stars',
-      payload, '', 'XTR', [{ label: amount + ' Stars', amount: amount }]
-    );
-    res.json({ link });
-  } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.post('/api/deposit/request', (req, res) => {
-  const method = String(req.body.method || '').toLowerCase();
-  const amount = Number(req.body.amount);
-  const note = String(req.body.note || '').slice(0, 200);
-  if (!['ton','gram','crypto'].includes(method)) return res.status(400).json({ error: 'bad_method' });
-  if (!(amount > 0)) return res.status(400).json({ error: 'bad_amount' });
-  const info = db.prepare('INSERT INTO deposit_requests (user_id, method, currency, amount, note, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(req.user.id, method, 'stars', amount, note || null, 'pending', now());
-  res.json({ ok: true, id: info.lastInsertRowid });
-});
-app.get('/api/deposit/mine', (req, res) => {
-  const rows = db.prepare('SELECT * FROM deposit_requests WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(req.user.id);
-  res.json({ rows });
-});
-
-app.post('/api/promo/redeem', (req, res) => {
-  const code = String(req.body.code || '').trim().toUpperCase();
-  if (!code) return res.status(400).json({ error: 'empty' });
-  const p = db.prepare('SELECT * FROM promos WHERE code = ? AND active = 1').get(code);
-  if (!p) return res.status(404).json({ error: 'not_found' });
-  if (p.max_uses > 0 && p.uses >= p.max_uses) return res.status(400).json({ error: 'limit_reached' });
-  if (p.expires_at && p.expires_at < now()) return res.status(400).json({ error: 'expired' });
-  const used = db.prepare('SELECT 1 FROM promo_uses WHERE promo_id = ? AND user_id = ?').get(p.id, req.user.id);
-  if (used) return res.status(400).json({ error: 'already_used' });
-  db.prepare('INSERT INTO promo_uses (promo_id, user_id, created_at) VALUES (?, ?, ?)').run(p.id, req.user.id, now());
-  db.prepare('UPDATE promos SET uses = uses + 1 WHERE id = ?').run(p.id);
-  if (p.amount_stars > 0) credit(req.user.id, 'stars', p.amount_stars);
-  if (p.amount_points > 0) credit(req.user.id, 'points', p.amount_points);
-  db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(req.user.id, 'promo', 'stars', p.amount_stars || 0, JSON.stringify({ code: p.code, points: p.amount_points || 0 }), now());
-  res.json({ ok: true, stars: p.amount_stars, points: p.amount_points });
-});
-
-app.get('/api/profile/stats', (req, res) => {
-  const userId = req.user.id;
-  const totalGames = db.prepare('SELECT COUNT(*) c FROM games_history WHERE user_id = ?').get(userId).c;
-  const casesOpened = db.prepare("SELECT COUNT(*) c FROM games_history WHERE user_id = ? AND game = 'case'").get(userId).c;
-  const wag = db.prepare('SELECT COALESCE(SUM(bet),0) s FROM games_history WHERE user_id = ?').get(userId).s;
-  const won = db.prepare('SELECT COALESCE(SUM(payout),0) s FROM games_history WHERE user_id = ?').get(userId).s;
-  const bestDropRow = db.prepare("SELECT result, created_at FROM games_history WHERE user_id = ? AND game = 'case' ORDER BY id DESC LIMIT 1").get(userId);
-  let bestDrop = null;
-  if (bestDropRow) {
-    try {
-      const info = JSON.parse(bestDropRow.result || '{}');
-      const item = db.prepare('SELECT * FROM case_items WHERE name = ? LIMIT 1').get(info.item);
-      bestDrop = item || { name: info.item, rarity: info.rarity, image: info.image, price_points: 0, price_stars: 0 };
-    } catch(e) {}
-  }
-  const bestUpgradeRow = db.prepare("SELECT bet, currency, payout, multiplier, created_at FROM games_history WHERE user_id = ? AND multiplier > 1 ORDER BY multiplier DESC LIMIT 1").get(userId);
-  res.json({
-    totalGames, casesOpened,
-    totalWagered: wag, totalWon: won,
-    createdAt: req.user.created_at,
-    bestDrop,
-    bestUpgrade: bestUpgradeRow || null
-  });
-});
-
-app.get('/api/admin/overview', adminOnly, (req, res) => {
-  const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
-  const stars = db.prepare("SELECT COALESCE(SUM(amount),0) s FROM transactions WHERE type='deposit' AND currency='stars'").get().s;
-  const pending = db.prepare("SELECT COUNT(*) c FROM deposit_requests WHERE status='pending'").get().c;
-  const cases = db.prepare("SELECT COUNT(*) c FROM cases").get().c;
-  const promos = db.prepare("SELECT COUNT(*) c FROM promos WHERE active=1").get().c;
-  res.json({ users, starsDeposited: stars, pendingDeposits: pending, cases, promos });
-});
-app.get('/api/admin/users', adminOnly, (req, res) => {
-  const q = '%' + (req.query.q || '') + '%';
-  const users = db.prepare('SELECT id, tg_id, username, balance_stars, balance_points, is_admin, banned FROM users WHERE username LIKE ? OR CAST(tg_id AS TEXT) LIKE ? OR CAST(id AS TEXT) LIKE ? ORDER BY id DESC LIMIT 100').all(q, q, q);
-  res.json({ users });
-});
-app.post('/api/admin/user-balance', adminOnly, (req, res) => {
-  const { userId, currency, amount, mode } = req.body;
-  const col = currency === 'stars' ? 'balance_stars' : 'balance_points';
-  const amt = Number(amount) || 0;
-  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-  if (!u) return res.status(404).json({ error: 'user_not_found' });
-  if (mode === 'set') db.prepare('UPDATE users SET ' + col + ' = ? WHERE id = ?').run(Math.max(0, amt), userId);
-  else db.prepare('UPDATE users SET ' + col + ' = ' + col + ' + ? WHERE id = ?').run(amt, userId);
-  db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(userId, 'admin_adjust', currency, amt, JSON.stringify({ mode }), now());
-  pushBalance(userId);
-  res.json({ ok: true });
-});
-app.get('/api/admin/cases-full', adminOnly, (req, res) => {
-  const cases = db.prepare('SELECT * FROM cases ORDER BY id').all();
-  const items = db.prepare('SELECT * FROM case_items ORDER BY case_id, id').all();
-  res.json({ cases, items });
-});
-app.post('/api/admin/case-update', adminOnly, (req, res) => {
-  const { id, name, price_stars, price_points, image, is_active } = req.body;
-  db.prepare('UPDATE cases SET name = COALESCE(?, name), price_stars = COALESCE(?, price_stars), price_points = COALESCE(?, price_points), image = COALESCE(?, image), is_active = COALESCE(?, is_active) WHERE id = ?')
-    .run(name ?? null, price_stars ?? null, price_points ?? null, image ?? null, is_active ?? null, id);
-  res.json({ ok: true });
-});
-app.post('/api/admin/item-update', adminOnly, (req, res) => {
-  const { id, name, weight, price_stars, price_points, image } = req.body;
-  db.prepare('UPDATE case_items SET name = COALESCE(?, name), weight = COALESCE(?, weight), price_stars = COALESCE(?, price_stars), price_points = COALESCE(?, price_points), image = COALESCE(?, image) WHERE id = ?')
-    .run(name ?? null, weight ?? null, price_stars ?? null, price_points ?? null, image ?? null, id);
-  res.json({ ok: true });
-});
-app.get('/api/admin/rigs', adminOnly, (req, res) => {
-  const rigs = db.prepare('SELECT r.*, c.name as case_name, u.username as user_name, i.name as item_name FROM case_rigs r LEFT JOIN cases c ON c.id = r.case_id LEFT JOIN users u ON u.id = r.user_id LEFT JOIN case_items i ON i.id = r.forced_item_id ORDER BY r.id DESC LIMIT 100').all();
-  const cases = db.prepare('SELECT id, slug, name FROM cases').all();
-  const items = db.prepare('SELECT id, case_id, name, rarity FROM case_items').all();
-  res.json({ rigs, cases, items });
-});
-app.post('/api/admin/case-rig', adminOnly, (req, res) => {
-  const { case_id, user_id, forced_item_id, weights_json } = req.body;
-  db.prepare('INSERT INTO case_rigs (case_id, user_id, forced_item_id, weights_json, active, created_at) VALUES (?, ?, ?, ?, 1, ?)')
-    .run(case_id, user_id || null, forced_item_id || null, weights_json || null, now());
-  res.json({ ok: true });
-});
-app.delete('/api/admin/case-rig/:id', adminOnly, (req, res) => {
-  db.prepare('DELETE FROM case_rigs WHERE id = ?').run(req.params.id);
-  res.json({ ok: true });
-});
-app.get('/api/admin/rocket-force', adminOnly, (req, res) => {
-  res.json({ crash: getSetting('rocket_force_crash') });
-});
-app.post('/api/admin/rocket-force', adminOnly, (req, res) => {
-  const crash = req.body.crash;
-  if (crash === null || crash === '' || crash === undefined) setSetting('rocket_force_crash', null);
-  else setSetting('rocket_force_crash', Number(crash));
-  res.json({ ok: true, crash: getSetting('rocket_force_crash') });
-});
-app.get('/api/admin/transactions', adminOnly, (req, res) => {
-  const rows = db.prepare('SELECT t.*, u.username, u.tg_id FROM transactions t LEFT JOIN users u ON u.id = t.user_id ORDER BY t.id DESC LIMIT 200').all();
-  res.json({ rows });
-});
-
-app.get('/api/admin/deposits', adminOnly, (req, res) => {
-  const status = req.query.status || '';
-  let rows;
-  if (status) rows = db.prepare('SELECT d.*, u.username, u.tg_id FROM deposit_requests d LEFT JOIN users u ON u.id = d.user_id WHERE d.status = ? ORDER BY d.id DESC LIMIT 200').all(status);
-  else rows = db.prepare('SELECT d.*, u.username, u.tg_id FROM deposit_requests d LEFT JOIN users u ON u.id = d.user_id ORDER BY d.id DESC LIMIT 200').all();
-  res.json({ rows });
-});
-app.post('/api/admin/deposit/approve', adminOnly, (req, res) => {
-  const { id, amount } = req.body;
-  const d = db.prepare('SELECT * FROM deposit_requests WHERE id = ?').get(id);
-  if (!d || d.status !== 'pending') return res.status(400).json({ error: 'not_pending' });
-  const amt = amount != null && Number(amount) > 0 ? Number(amount) : d.amount;
-  db.prepare('UPDATE deposit_requests SET status = ?, admin_id = ?, processed_at = ?, amount = ? WHERE id = ?').run('approved', req.user.id, now(), amt, id);
-  credit(d.user_id, 'stars', amt);
-  db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(d.user_id, 'deposit', 'stars', amt, JSON.stringify({ via: d.method, deposit_id: d.id }), now());
-  try { creditAuthorFromDeposit(d.user_id, amt); } catch(e){ console.error('[deposit author bonus]', e); }
-  res.json({ ok: true });
-});
-app.post('/api/admin/deposit/reject', adminOnly, (req, res) => {
-  const { id } = req.body;
-  db.prepare('UPDATE deposit_requests SET status = ?, admin_id = ?, processed_at = ? WHERE id = ?').run('rejected', req.user.id, now(), id);
-  res.json({ ok: true });
-});
-
-app.get('/api/admin/promos', adminOnly, (req, res) => {
-  res.json({ rows: db.prepare('SELECT * FROM promos ORDER BY id DESC LIMIT 100').all() });
-});
-app.post('/api/admin/promo', adminOnly, (req, res) => {
-  const { code, amount_stars, amount_points, max_uses, expires_at } = req.body;
-  if (!code) return res.status(400).json({ error: 'bad_code' });
-  try {
-    db.prepare('INSERT INTO promos (code, amount_stars, amount_points, max_uses, active, expires_at, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)')
-      .run(String(code).toUpperCase(), Number(amount_stars)||0, Number(amount_points)||0, Number(max_uses)||0, expires_at ? Number(expires_at) : null, now());
-    res.json({ ok: true });
-  } catch(e) { res.status(400).json({ error: 'exists' }); }
-});
-app.delete('/api/admin/promo/:id', adminOnly, (req, res) => {
-  db.prepare('DELETE FROM promos WHERE id = ?').run(req.params.id);
-  res.json({ ok: true });
-});
-
-app.get('/api/admin/wallets', adminOnly, (req, res) => {
-  res.json({ ton: getSetting('wallet_ton')||'', gram: getSetting('wallet_gram')||'', crypto: getSetting('wallet_crypto')||'' });
-});
-app.post('/api/admin/wallet', adminOnly, (req, res) => {
-  const { method, address } = req.body;
-  if (!['ton','gram','crypto'].includes(method)) return res.status(400).json({ error: 'bad_method' });
-  setSetting('wallet_' + method, String(address || ''));
-  res.json({ ok: true });
-});
-
-const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
-const userSockets = new Map();
-
-let rocket = null, rocketHistory = [], rocketTimer = null;
-
-function startWaiting() {
-  if (rocketTimer) clearInterval(rocketTimer);
-  const seed = randSeed();
-  rocket = { phase: 'waiting', seed, seedHash: hash(seed), startAt: Date.now() + 5000, players: new Map() };
-  io.emit('rocket:state', { phase: 'waiting', startAt: rocket.startAt, seedHash: rocket.seedHash, history: rocketHistory });
-  rocketTimer = setTimeout(startRunning, 5000);
-}
-function startRunning() {
-  if (!rocket) return;
-  rocket.phase = 'running'; rocket.startedAt = Date.now();
-  const forced = getSetting('rocket_force_crash');
-  let cp;
-  if (forced && Number(forced) > 1) { cp = Number(forced); setSetting('rocket_force_crash', null); }
-  else { const u = hmacFloat(rocket.seed, 'rocket', 0); cp = u < 0.03 ? 1 : Math.floor((0.97 / (1 - u)) * 100) / 100; }
-  rocket.crashPoint = cp;
-  io.emit('rocket:state', { phase: 'running', startedAt: rocket.startedAt });
-  rocketTimer = setInterval(() => {
-    if (!rocket || rocket.phase !== 'running') return;
-    const elapsed = (Date.now() - rocket.startedAt) / 1000;
-    const mult = Math.max(1, Math.exp(0.06 * elapsed));
-    if (mult >= rocket.crashPoint) return crash();
-    io.emit('rocket:tick', { multiplier: Math.floor(mult * 100) / 100, elapsed });
-    for (const p of rocket.players.values()) {
-      if (!p.cashedAt && p.autoCashout && mult >= p.autoCashout) doCashout(p, p.autoCashout);
-    }
-  }, 100);
-}
-function crash() {
-  if (rocketTimer) clearInterval(rocketTimer);
-  const cp = rocket.crashPoint;
-  io.emit('rocket:crash', { crashPoint: cp, seed: rocket.seed });
-  rocketHistory = [cp].concat(rocketHistory).slice(0, 30);
-  rocket = null;
-  rocketTimer = setTimeout(startWaiting, 3000);
-}
-function doCashout(p, mult) {
-  if (p.cashedAt) return;
-  p.cashedAt = mult;
-  const payout = p.bet * mult;
-  credit(p.userId, p.currency, payout);
-  io.emit('rocket:player-cashed', { userId: p.userId, mult, payout });
-}
-
-function getStats() {
-  try {
-    return {
-      cases: db.prepare('SELECT COUNT(*) c FROM cases WHERE is_active = 1').get().c,
-      drops: db.prepare("SELECT COUNT(*) c FROM games_history WHERE game = 'case'").get().c,
-      players: db.prepare('SELECT COUNT(*) c FROM users').get().c,
-      online: io.engine.clientsCount
+    const onViewChange = function() {
+      const bp = document.getElementById('viewBackpack');
+      if (bp && !bp.classList.contains('hidden')) {
+        clearTimeout(bp._t); bp._t = setTimeout(loadBackpack, 80);
+      }
+      const lb = document.getElementById('viewLeaderboard');
+      if (lb && !lb.classList.contains('hidden')) {
+        clearTimeout(lb._t); lb._t = setTimeout(loadLeaderboard, 80);
+      }
     };
-  } catch(e) { return null; }
-}
-setInterval(() => {
-  const s = getStats();
-  if (s) io.emit('stats', s);
-}, 15000);
-
-io.on('connection', (socket) => {
-  let user = null;
-  const v = verifyInitData(socket.handshake.auth && socket.handshake.auth.initData || '');
-  if (v) user = upsertUser(v.user, v.startParam);
-  if (!user) return socket.disconnect(true);
-  socket.userId = user.id;
-
-  if (!userSockets.has(user.id)) userSockets.set(user.id, new Set());
-  userSockets.get(user.id).add(socket);
-  socket.on('disconnect', () => {
-    const set = userSockets.get(user.id);
-    if (set) { set.delete(socket); if (!set.size) userSockets.delete(user.id); }
-  });
-
-  const st = getStats(); if (st) socket.emit('stats', st);
-  if (rocket) {
+    window.addEventListener('hashchange', onViewChange);
+    window.addEventListener('popstate', onViewChange);
     try {
-      socket.emit('rocket:state', { phase: rocket.phase, startAt: rocket.startAt, startedAt: rocket.startedAt, seedHash: rocket.seedHash, history: rocketHistory });
+      const mo = new MutationObserver(onViewChange);
+      ['viewBackpack','viewLeaderboard'].forEach(function(id) {
+        const el = document.getElementById(id);
+        if (el) mo.observe(el, { attributes: true, attributeFilter: ['class'] });
+      });
     } catch(e) {}
   }
-  pushBalance(user.id);
 
-  socket.on('rocket:bet', (data) => {
-    if (!rocket || rocket.phase !== 'waiting') return socket.emit('rocket:error', 'waiting_phase');
-    if (rocket.players.has(user.id)) return socket.emit('rocket:error', 'already_bet');
-    const amt = Number(data && data.amount);
-    const currency = data && data.currency === 'stars' ? 'stars' : 'points';
-    if (!amt || amt < 1) return socket.emit('rocket:error', 'bad_amount');
-    try { debitAndNonce(user.id, currency, amt); } catch (e) { return socket.emit('rocket:error', e.message); }
-    rocket.players.set(user.id, { userId: user.id, username: user.username || 'Игрок ' + user.id, bet: amt, currency, cashedAt: null, autoCashout: data.autoCashout || null });
-    io.emit('rocket:player-joined', { userId: user.id, username: user.username || 'Игрок ' + user.id, amount: amt });
-  });
-  socket.on('rocket:cashout', () => {
-    if (!rocket || rocket.phase !== 'running') return;
-    const p = rocket.players.get(user.id);
-    if (!p || p.cashedAt) return;
-    const elapsed = (Date.now() - rocket.startedAt) / 1000;
-    doCashout(p, Math.max(1, Math.exp(0.06 * elapsed)));
-  });
-});
-
-if (BOT_TOKEN) {
-  try {
-    const { Bot } = await import('grammy');
-    bot = new Bot(BOT_TOKEN);
-    bot.command('start', async (ctx) => {
-      const payload = ctx.match ? ctx.match.toString() : '';
-      const url = PUBLIC_URL + (payload ? '?startapp=' + encodeURIComponent(payload) : '');
-      await ctx.reply('Tolly Gift', { reply_markup: { inline_keyboard: [[{ text: 'Открыть Tolly Gift', web_app: { url } }]] } });
-    });
-
-    // === FIX: обработчики кнопок одобрения/отклонения Free 24h ===
-    bot.on('callback_query:data', async (ctx) => {
-      try {
-        const data = ctx.callbackQuery.data || '';
-        if (data.startsWith('fw_approve_')) {
-          const reqId = Number(data.slice(11));
-          const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(reqId);
-          if (r && r.status === 'pending') {
-            db.prepare('UPDATE free24_withdraw_requests SET status = ?, processed_at = ? WHERE id = ?').run('approved', now(), reqId);
-            db.prepare("UPDATE inventory SET status = 'withdrawn', locked_reason = NULL WHERE id = ?").run(r.inventory_id);
-            const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id);
-            if (u && bot) { try { await bot.api.sendMessage(u.tg_id, '✅ Заявка на вывод скина «' + r.item_name + '» одобрена. Скин отправлен.'); } catch {} }
-          }
-          await ctx.answerCallbackQuery({ text: 'Одобрено' });
-          try { await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } }); } catch {}
-        } else if (data.startsWith('fw_reject_')) {
-          const reqId = Number(data.slice(10));
-          const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(reqId);
-          if (r && r.status === 'pending') {
-            db.prepare('UPDATE free24_withdraw_requests SET status = ?, processed_at = ? WHERE id = ?').run('rejected', now(), reqId);
-            const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id);
-            if (u && bot) { try { await bot.api.sendMessage(u.tg_id, '❌ Заявка на вывод скина «' + r.item_name + '» отклонена.'); } catch {} }
-          }
-          await ctx.answerCallbackQuery({ text: 'Отклонено' });
-          try { await ctx.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } }); } catch {}
-        } else {
-          await ctx.answerCallbackQuery();
-        }
-      } catch(e) { console.error('[cb]', e.message); try { await ctx.answerCallbackQuery({ text: 'Ошибка' }); } catch {} }
-    });
-
-    bot.on('pre_checkout_query', async (ctx) => { try { await ctx.answerPreCheckoutQuery(true); } catch (e) {} });
-    bot.on('message:successful_payment', async (ctx) => {
-      try {
-        const sp = ctx.message.successful_payment;
-        if (!sp || sp.currency !== 'XTR') return;
-        let payload = {};
-        try { payload = JSON.parse(sp.invoice_payload || '{}'); } catch {}
-        const userId = Number(payload.userId);
-        const amount = Number(sp.total_amount) || 0;
-        if (!userId || amount <= 0) return;
-        const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
-        if (!u) return;
-        credit(userId, 'stars', amount);
-        db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(userId, 'deposit', 'stars', amount, JSON.stringify({ via: 'telegram_stars', charge_id: sp.telegram_payment_charge_id }), now());
-        try { creditAuthorFromDeposit(userId, amount); } catch(e){ console.error('[stars author bonus]', e); }
-        try { await bot.api.sendMessage(u.tg_id, 'Баланс пополнен на ' + amount + ' Stars'); } catch {}
-      } catch (e) { console.error('payment error', e.message); }
-    });
-    bot.start({ onStart: () => console.log('Bot started') }).catch(e => console.error('Bot polling error:', e.message));
-  } catch (e) { console.error('Bot failed:', e.message); }
-}
-
-startWaiting();
-server.listen(PORT, '0.0.0.0', () => {
-  console.log('Tolly Gift running on port ' + PORT);
-  console.log('Telegram mode' + (DEV_TG_ID ? ' (DEV_TG_ID=' + DEV_TG_ID + ' — тестовый режим!)' : ''));
-});
-
-try { db.exec("ALTER TABLE promos ADD COLUMN case_id INTEGER"); } catch {}
-try { db.exec("ALTER TABLE promos ADD COLUMN item_id INTEGER"); } catch {}
-try { db.exec("ALTER TABLE users  ADD COLUMN author_id INTEGER"); } catch {}
-
-db.exec(`
-CREATE TABLE IF NOT EXISTS author_codes (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  code TEXT UNIQUE NOT NULL,
-  owner_user_id INTEGER NOT NULL,
-  total_stars INTEGER NOT NULL DEFAULT 0,
-  total_points INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-`);
-
-try {
-  const cols = db.prepare('PRAGMA table_info(promos)').all().map(c => c.name);
-  if (cols.length === 0){
-    db.exec(`CREATE TABLE promos (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      code TEXT UNIQUE NOT NULL,
-      amount_stars INTEGER NOT NULL DEFAULT 0,
-      amount_points INTEGER NOT NULL DEFAULT 0,
-      max_uses INTEGER NOT NULL DEFAULT 0,
-      uses INTEGER NOT NULL DEFAULT 0,
-      active INTEGER NOT NULL DEFAULT 1,
-      case_id INTEGER,
-      item_id INTEGER,
-      created_at INTEGER NOT NULL
-    )`);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
   } else {
-    const need = {
-      amount_stars: 'INTEGER NOT NULL DEFAULT 0',
-      amount_points: 'INTEGER NOT NULL DEFAULT 0',
-      max_uses: 'INTEGER NOT NULL DEFAULT 0',
-      uses: 'INTEGER NOT NULL DEFAULT 0',
-      active: 'INTEGER NOT NULL DEFAULT 1',
-      created_at: 'INTEGER NOT NULL DEFAULT 0',
-      case_id: 'INTEGER', item_id: 'INTEGER'
-    };
-    for (const [col, def] of Object.entries(need)){
-      if (!cols.includes(col)){ try { db.exec(`ALTER TABLE promos ADD COLUMN ${col} ${def}`); } catch {} }
-    }
+    init();
   }
-} catch(e){ console.error('[promos migration]', e); }
 
-function creditAuthorFromDeposit(userId, starsAmount){
-  if (!userId || !starsAmount || starsAmount <= 0) return;
-  try {
-    const u = db.prepare('SELECT author_id FROM users WHERE id = ?').get(userId);
-    if (!u || !u.author_id) return;
-    const bonus = Math.floor(Number(starsAmount) * 0.05);
-    if (bonus <= 0) return;
-    db.prepare('UPDATE users SET balance_stars = balance_stars + ? WHERE id = ?').run(bonus, u.author_id);
-    db.prepare('UPDATE author_codes SET total_stars = total_stars + ? WHERE owner_user_id = ?').run(bonus, u.author_id);
-    db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?,?,?,?,?,?)')
-      .run(u.author_id, 'author_bonus', 'stars', bonus,
-           JSON.stringify({ from_user: userId, deposit: Number(starsAmount) }), now());
-    pushBalance(u.author_id);
-  } catch(e){ console.error('[author bonus]', e); }
-}
-
-app.get('/api/admin/promos-v2', authAdmin, (req, res) => {
-  const rows = db.prepare(`SELECT p.*, c.name AS case_name FROM promos p LEFT JOIN cases c ON c.id = p.case_id ORDER BY p.id DESC`).all();
-  res.json({ rows });
-});
-
-app.post('/api/admin/promo-v2', authAdmin, (req, res) => {
-  const code = String(req.body.code || '').trim().toUpperCase();
-  const amount_stars  = Number(req.body.amount_stars)  || 0;
-  const amount_points = Number(req.body.amount_points) || 0;
-  const max_uses      = Number(req.body.max_uses)      || 0;
-  const case_id = req.body.case_id ? Number(req.body.case_id) : null;
-  const item_id = req.body.item_id ? Number(req.body.item_id) : null;
-  if (!code) return res.status(400).json({ error: 'empty_code' });
-  try {
-    db.prepare(`INSERT INTO promos (code, amount_stars, amount_points, max_uses, uses, active, case_id, item_id, created_at) VALUES (?,?,?,?,0,1,?,?,?)`)
-      .run(code, amount_stars, amount_points, max_uses, case_id, item_id, now());
-    res.json({ ok: true });
-  } catch(e){ res.status(400).json({ error: 'code_exists' }); }
-});
-
-app.delete('/api/admin/promo-v2/:id', authAdmin, (req, res) => {
-  db.prepare('DELETE FROM promos WHERE id = ?').run(Number(req.params.id));
-  res.json({ ok: true });
-});
-
-app.post('/api/promo/redeem-v2', authUser, (req, res) => {
-  const code = String(req.body.code || '').trim().toUpperCase();
-  if (!code) return res.status(400).json({ error: 'empty' });
-  const promo = db.prepare('SELECT * FROM promos WHERE code = ? AND active = 1').get(code);
-  if (!promo) return res.status(404).json({ error: 'not_found' });
-  if (promo.max_uses > 0 && promo.uses >= promo.max_uses) return res.status(400).json({ error: 'limit_reached' });
-  if (db.prepare('SELECT 1 FROM promo_uses WHERE promo_id = ? AND user_id = ?').get(promo.id, req.user.id))
-    return res.status(400).json({ error: 'already_used' });
-
-  if (promo.amount_stars > 0) db.prepare('UPDATE users SET balance_stars = balance_stars + ? WHERE id = ?').run(promo.amount_stars, req.user.id);
-  if (promo.amount_points > 0) db.prepare('UPDATE users SET balance_points = balance_points + ? WHERE id = ?').run(promo.amount_points, req.user.id);
-
-  let grantedItem = null;
-  if (promo.case_id){
-    const items = db.prepare('SELECT * FROM case_items WHERE case_id = ?').all(promo.case_id);
-    if (items.length){
-      let chosen = promo.item_id ? items.find(i => i.id === promo.item_id) : null;
-      if (!chosen) chosen = weightedPick(items, Math.random());
-      if (chosen){
-        db.prepare(`INSERT INTO inventory (user_id, item_id, name, rarity, price_points, price_stars, image, status, acquired_at) VALUES (?,?,?,?,?,?,?,'owned',?)`)
-          .run(req.user.id, chosen.id, chosen.name, chosen.rarity, chosen.price_points, chosen.price_stars, chosen.image, now());
-        grantedItem = chosen;
-      }
-    }
-  }
-  db.prepare('INSERT INTO promo_uses (promo_id, user_id, created_at) VALUES (?,?,?)').run(promo.id, req.user.id, now());
-  db.prepare('UPDATE promos SET uses = uses + 1 WHERE id = ?').run(promo.id);
-  pushBalance(req.user.id);
-  res.json({ ok: true, stars: promo.amount_stars, points: promo.amount_points, item: grantedItem });
-});
-
-app.get('/api/admin/author-codes', authAdmin, (req, res) => {
-  const rows = db.prepare(`SELECT ac.*, u.username AS owner_username FROM author_codes ac LEFT JOIN users u ON u.id = ac.owner_user_id ORDER BY ac.id DESC`).all();
-  res.json({ rows });
-});
-
-app.post('/api/admin/author-code', authAdmin, (req, res) => {
-  const code  = String(req.body.code || '').trim().toUpperCase();
-  const owner = Number(req.body.owner_user_id);
-  if (!code || !owner) return res.status(400).json({ error: 'invalid' });
-  if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(owner)) return res.status(400).json({ error: 'owner_not_found' });
-  try {
-    db.prepare('INSERT INTO author_codes (code, owner_user_id, created_at) VALUES (?,?,?)').run(code, owner, now());
-    res.json({ ok: true });
-  } catch(e){ res.status(400).json({ error: 'code_exists' }); }
-});
-
-app.delete('/api/admin/author-code/:id', authAdmin, (req, res) => {
-  db.prepare('DELETE FROM author_codes WHERE id = ?').run(Number(req.params.id));
-  res.json({ ok: true });
-});
-
-// === FIX: код автора — смена раз в 30 дней ===
-app.post('/api/author-code/redeem', authUser, (req, res) => {
-  const code = String(req.body.code || '').trim().toUpperCase();
-  if (!code) return res.status(400).json({ error: 'empty' });
-  const ac = db.prepare('SELECT * FROM author_codes WHERE code = ?').get(code);
-  if (!ac) return res.status(404).json({ error: 'not_found' });
-  if (ac.owner_user_id === req.user.id) return res.status(400).json({ error: 'self_code' });
-
-  const me = db.prepare('SELECT author_id, author_code_changed_at FROM users WHERE id = ?').get(req.user.id);
-  const nowSec = now();
-  const DAY30 = 30 * 86400;
-  if (me.author_id && me.author_code_changed_at && (nowSec - me.author_code_changed_at) < DAY30) {
-    return res.status(400).json({
-      error: 'cooldown',
-      wait: DAY30 - (nowSec - me.author_code_changed_at),
-      nextAt: me.author_code_changed_at + DAY30
-    });
-  }
-  db.prepare('UPDATE users SET author_id = ?, author_code_changed_at = ? WHERE id = ?').run(ac.owner_user_id, nowSec, req.user.id);
-  res.json({ ok: true, author_id: ac.owner_user_id });
-});
-
-// ============================================================
-// FREE 24h — статус, подписка, вывод скинов
-// ============================================================
-
-app.get('/api/free24/status', authUser, (req, res) => {
-  const userId = req.user.id;
-  const u = db.prepare('SELECT last_free24_at FROM users WHERE id = ?').get(userId);
-  const nowSec = now();
-  const last = (u && u.last_free24_at) || 0;
-  const wait = last ? Math.max(0, 86400 - (nowSec - last)) : 0;
-  const refsCount = db.prepare('SELECT COUNT(*) c FROM users WHERE ref_by = ?').get(userId).c;
-  const subscribed = !!getSetting('free24_subscribed_' + userId);
-  const lockedItems = db.prepare("SELECT id, item_id, name, rarity, price_points, price_stars, image FROM inventory WHERE user_id = ? AND locked_reason = 'free24_conditions' AND status = 'owned'").all(userId);
-  const pendingRequests = db.prepare("SELECT COUNT(*) c FROM free24_withdraw_requests WHERE user_id = ? AND status = 'pending'").get(userId).c;
-  res.json({
-    cooldown: { wait, nextAt: last ? last + 86400 : 0, last },
-    conditions: {
-      channel: { handle: FREE24_CHANNEL, subscribed },
-      refs: { required: FREE24_REFS, have: refsCount, ok: refsCount >= FREE24_REFS }
-    },
-    lockedItems,
-    pendingRequests
-  });
-});
-
-app.post('/api/free24/verify-subscription', authUser, async (req, res) => {
-  try {
-    if (DEV_TG_ID && req.user.tg_id === DEV_TG_ID) {
-      setSetting('free24_subscribed_' + req.user.id, '1');
-      return res.json({ ok: true, status: 'member', dev: true });
-    }
-    if (!bot) return res.status(400).json({ error: 'bot_not_configured' });
-    const member = await bot.api.getChatMember(FREE24_CHANNEL, req.user.tg_id);
-    const ok = ['creator', 'administrator', 'member'].includes(member.status);
-    if (ok) setSetting('free24_subscribed_' + req.user.id, '1');
-    else setSetting('free24_subscribed_' + req.user.id, null);
-    res.json({ ok, status: member.status });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get('/api/free24/my-requests', authUser, (req, res) => {
-  const rows = db.prepare('SELECT * FROM free24_withdraw_requests WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(req.user.id);
-  res.json({ rows });
-});
-
-app.post('/api/free24/request-withdraw', authUser, async (req, res) => {
-  try {
-    const userId = req.user.id;
-    const invId = Number(req.body.inventoryId);
-    const inv = db.prepare("SELECT * FROM inventory WHERE id = ? AND user_id = ? AND status = 'owned' AND locked_reason = 'free24_conditions'").get(invId, userId);
-    if (!inv) return res.status(400).json({ error: 'not_locked_item' });
-
-    const isDev = DEV_TG_ID && req.user.tg_id === DEV_TG_ID;
-
-    let subscribed = false;
-    if (isDev) {
-      subscribed = true;
-    } else if (bot) {
-      try {
-        const member = await bot.api.getChatMember(FREE24_CHANNEL, req.user.tg_id);
-        subscribed = ['creator', 'administrator', 'member'].includes(member.status);
-      } catch(e) {
-        return res.status(400).json({ error: 'cannot_verify_subscription', message: e.message });
-      }
-    }
-    if (!subscribed) return res.status(400).json({ error: 'not_subscribed', channel: FREE24_CHANNEL });
-
-    const refsCount = isDev ? FREE24_REFS : db.prepare('SELECT COUNT(*) c FROM users WHERE ref_by = ?').get(userId).c;
-    if (refsCount < FREE24_REFS) return res.status(400).json({ error: 'not_enough_refs', have: refsCount, required: FREE24_REFS });
-
-    const existing = db.prepare("SELECT id FROM free24_withdraw_requests WHERE inventory_id = ? AND status = 'pending'").get(invId);
-    if (existing) return res.status(400).json({ error: 'already_requested' });
-
-    const info = db.prepare('INSERT INTO free24_withdraw_requests (user_id, inventory_id, item_name, rarity, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(userId, invId, inv.name, inv.rarity, 'pending', now());
-    const reqId = info.lastInsertRowid;
-
-    try {
-      const refs = db.prepare('SELECT tg_id, username, first_name FROM users WHERE ref_by = ?').all(userId);
-      const refsList = refs.length ? refs.map(r => '• ' + (r.username ? '@' + r.username : (r.first_name || '—')) + ' (tg_id: ' + r.tg_id + ')').join('\n') : '(нет)';
-      const uname = req.user.username ? '@' + req.user.username : (req.user.first_name || '—') + ' (tg_id: ' + req.user.tg_id + ')';
-      const msg =
-        '📥 Заявка на вывод Free 24h\n\n' +
-        '👤 Юзер: ' + uname + '\n' +
-        '🎁 Скин: ' + inv.name + ' (' + inv.rarity + ')\n' +
-        '💰 Цена: ' + (inv.price_points || 0) + ' pts\n' +
-        '✅ Подписка на ' + FREE24_CHANNEL + ': подтверждена\n' +
-        '👥 Рефов: ' + refsCount + ' / ' + FREE24_REFS + '\n\n' +
-        'Список рефов (проверь NFT в их профилях TG):\n' + refsList + '\n\n' +
-        'Заявка #' + reqId + '\n' +
-        'Подари скин с своего аккаунта → потом нажми ✅ Одобрить.';
-      if (bot && FREE24_ADMIN_TG) {
-        await bot.api.sendMessage(FREE24_ADMIN_TG, msg, {
-          reply_markup: { inline_keyboard: [[
-            { text: '✅ Одобрить (скин подарен)', callback_data: 'fw_approve_' + reqId },
-            { text: '❌ Отклонить', callback_data: 'fw_reject_' + reqId }
-          ]] }
-        });
-      }
-    } catch(e) { console.error('[free24 notify admin]', e.message); }
-
-    res.json({ ok: true, requestId: reqId });
-  } catch(e) { res.status(400).json({ error: e.message }); }
-});
-
-app.get('/api/admin/free24-requests', adminOnly, (req, res) => {
-  const status = req.query.status || '';
-  let rows;
-  if (status) rows = db.prepare('SELECT r.*, u.username, u.tg_id FROM free24_withdraw_requests r LEFT JOIN users u ON u.id = r.user_id WHERE r.status = ? ORDER BY r.id DESC LIMIT 200').all(status);
-  else rows = db.prepare('SELECT r.*, u.username, u.tg_id FROM free24_withdraw_requests r LEFT JOIN users u ON u.id = r.user_id ORDER BY r.id DESC LIMIT 200').all();
-  res.json({ rows });
-});
-
-app.post('/api/admin/free24/approve', adminOnly, async (req, res) => {
-  const { requestId } = req.body;
-  const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(requestId);
-  if (!r || r.status !== 'pending') return res.status(400).json({ error: 'not_pending' });
-  db.prepare('UPDATE free24_withdraw_requests SET status = ?, admin_id = ?, processed_at = ? WHERE id = ?').run('approved', req.user.id, now(), requestId);
-  db.prepare("UPDATE inventory SET status = 'withdrawn', locked_reason = NULL WHERE id = ?").run(r.inventory_id);
-  try {
-    const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id);
-    if (bot && u) await bot.api.sendMessage(u.tg_id, '✅ Заявка на вывод скина «' + r.item_name + '» одобрена. Скин отправлен.');
-  } catch(e) {}
-  res.json({ ok: true });
-});
-
-app.post('/api/admin/free24/reject', adminOnly, async (req, res) => {
-  const { requestId, note } = req.body;
-  const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(requestId);
-  if (!r || r.status !== 'pending') return res.status(400).json({ error: 'not_pending' });
-  db.prepare('UPDATE free24_withdraw_requests SET status = ?, admin_id = ?, note = ?, processed_at = ? WHERE id = ?').run('rejected', req.user.id, note || null, now(), requestId);
-  try {
-    const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id);
-    if (bot && u) await bot.api.sendMessage(u.tg_id, '❌ Заявка на вывод скина «' + r.item_name + '» отклонена.' + (note ? '\nПричина: ' + note : ''));
-  } catch(e) {}
-  res.json({ ok: true });
-});
-
-// catch-all — ПОСЛЕДНИМ
-app.get('*', (_req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
-
-console.log('[patch] FULL SERVER + SYNC + DEV MODE + UPGRADE-V2 + FREE24 loaded');
+  window.__tolly = {
+    get socket() { return socket; },
+    get rocket() { return rocketState; },
+    get mines() { return minesSession; }
+  };
+})();
