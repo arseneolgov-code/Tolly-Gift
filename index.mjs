@@ -109,34 +109,6 @@ CREATE TABLE IF NOT EXISTS author_codes (
   owner_user_id INTEGER NOT NULL, total_stars INTEGER NOT NULL DEFAULT 0,
   total_points INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS mines_sessions (
-  id TEXT PRIMARY KEY,
-  user_id INTEGER NOT NULL,
-  currency TEXT NOT NULL,
-  bet INTEGER NOT NULL,
-  mines INTEGER NOT NULL,
-  mine_set TEXT NOT NULL,
-  opened TEXT NOT NULL DEFAULT '[]',
-  seed TEXT NOT NULL,
-  seed_hash TEXT NOT NULL,
-  client_seed TEXT NOT NULL,
-  nonce INTEGER NOT NULL,
-  active INTEGER NOT NULL DEFAULT 1,
-  created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS rocket_bets (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  round_id TEXT NOT NULL,
-  user_id INTEGER NOT NULL,
-  currency TEXT NOT NULL,
-  bet INTEGER NOT NULL,
-  auto_cashout REAL,
-  cashed_at REAL,
-  settled INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_rocket_bets_round ON rocket_bets(round_id);
-CREATE INDEX IF NOT EXISTS idx_rocket_bets_settled ON rocket_bets(settled);
 `);
 
 try { db.exec('ALTER TABLE users ADD COLUMN balance_stars INTEGER NOT NULL DEFAULT 0'); } catch {}
@@ -151,7 +123,6 @@ try { db.exec('ALTER TABLE users ADD COLUMN author_id INTEGER'); } catch {}
 try { db.exec('ALTER TABLE inventory ADD COLUMN locked_reason TEXT'); } catch {}
 try { db.exec('ALTER TABLE promos ADD COLUMN case_id INTEGER'); } catch {}
 try { db.exec('ALTER TABLE promos ADD COLUMN item_id INTEGER'); } catch {}
-try { db.exec('ALTER TABLE battle_queue ADD COLUMN nonce INTEGER'); } catch {}
 
 try { db.exec("UPDATE cases SET image = '/images/cases/' || slug || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
 try { db.exec("UPDATE case_items SET image = '/images/items/' || COALESCE(rarity,'common') || '.png' WHERE image IS NULL OR (image NOT LIKE '/%' AND image NOT LIKE 'http%')"); } catch {}
@@ -198,9 +169,12 @@ const weightedPick = (items, r) => {
   return items[items.length - 1];
 };
 
-const validateBet = (bet) => {
-  if (!Number.isFinite(bet) || !Number.isInteger(bet) || bet < 1) throw new Error('bad_bet');
-};
+/* ==== VALIDATION ==== */
+function parseBet(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1 || n > 1e12) throw new Error('bad_bet');
+  return n;
+}
 
 function getSetting(key) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
@@ -235,12 +209,7 @@ function upsertUser(tg, startParam) {
   let row = db.prepare('SELECT * FROM users WHERE tg_id = ?').get(tg.id);
   const isAdmin = ADMIN_IDS.has(tg.id) ? 1 : 0;
   if (!row) {
-    let refCode = crypto.randomBytes(6).toString('hex');
-    let tries = 0;
-    while (db.prepare('SELECT 1 FROM users WHERE ref_code = ?').get(refCode) && tries < 5) {
-      refCode = crypto.randomBytes(6).toString('hex');
-      tries++;
-    }
+    const refCode = crypto.randomBytes(4).toString('hex');
     let refBy = null;
     if (startParam && startParam.indexOf('ref_') === 0) {
       const ref = db.prepare('SELECT id FROM users WHERE ref_code = ?').get(startParam.slice(4));
@@ -274,17 +243,23 @@ const authUser = (req, res, next) => {
   next();
 };
 
+const userSockets = new Map();
+let io = null;
+
 function notifyUser(userId, event, data) {
   const set = userSockets.get(userId);
   if (set) for (const s of set) { try { s.emit(event, data); } catch(e) {} }
 }
 function notifyAll(event, data) {
-  try { io.emit(event, data); } catch(e) {}
+  try { io && io.emit(event, data); } catch(e) {}
 }
 function pushBalance(userId) {
   try {
     const f = db.prepare('SELECT balance_stars, balance_points FROM users WHERE id = ?').get(userId);
-    if (f) notifyUser(userId, 'balance:update', { stars: f.balance_stars, points: f.balance_points });
+    if (f) notifyUser(userId, 'balance:update', {
+      stars: f.balance_stars, points: f.balance_points,
+      balance_stars: f.balance_stars, balance_points: f.balance_points
+    });
   } catch(e) {}
 }
 
@@ -299,51 +274,14 @@ function debitAndNonce(userId, currency, amount) {
   pushBalance(userId);
   return { clientSeed: u.client_seed, nonce };
 }
-
-// [FIX #5] Все кредиты — целые числа
 function credit(userId, currency, amount) {
+  if (!Number.isFinite(amount) || amount < 0) return;
   const col = currency === 'stars' ? 'balance_stars' : 'balance_points';
-  const amt = Math.floor(Number(amount)) || 0;
-  if (amt <= 0) return;
-  db.prepare('UPDATE users SET ' + col + ' = MAX(0, ' + col + ' + ?) WHERE id = ?').run(amt, userId);
+  db.prepare('UPDATE users SET ' + col + ' = ' + col + ' + ? WHERE id = ?').run(amount, userId);
   pushBalance(userId);
 }
 
-// ============ STARTUP RECOVERY ============
-function recoverOnStartup() {
-  try {
-    // Stale battle_queue rows without nonce (migration) — refund & drop
-    const staleQueue = db.prepare('SELECT * FROM battle_queue WHERE nonce IS NULL').all();
-    for (const q of staleQueue) {
-      try { credit(q.user_id, q.currency, q.bet); } catch(e) {}
-      db.prepare('DELETE FROM battle_queue WHERE id = ?').run(q.id);
-    }
-    if (staleQueue.length) console.log('[startup] refunded ' + staleQueue.length + ' stale battle queue');
-
-    // Mines: refund at current multiplier
-    const activeMines = db.prepare('SELECT * FROM mines_sessions WHERE active = 1').all();
-    for (const r of activeMines) {
-      try {
-        const opened = JSON.parse(r.opened || '[]');
-        const mult = minesMult(r.mines, opened.length);
-        const payout = Math.floor(r.bet * mult);
-        credit(r.user_id, r.currency, payout);
-      } catch(e) {}
-      db.prepare('UPDATE mines_sessions SET active = 0 WHERE id = ?').run(r.id);
-    }
-    if (activeMines.length) console.log('[startup] refunded ' + activeMines.length + ' mines sessions');
-
-    // Rocket: refund uncashed bets, mark all settled
-    const uncashed = db.prepare('SELECT * FROM rocket_bets WHERE settled = 0 AND cashed_at IS NULL').all();
-    for (const r of uncashed) {
-      try { credit(r.user_id, r.currency, r.bet); } catch(e) {}
-    }
-    db.prepare('UPDATE rocket_bets SET settled = 1 WHERE settled = 0').run();
-    if (uncashed.length) console.log('[startup] refunded ' + uncashed.length + ' rocket bets');
-  } catch(e) { console.error('[startup recovery]', e.message); }
-}
-
-// ============ DAILY / WHEEL / CONTRACT / BATTLE / PROMO / REF ============
+/* ==== DAILY / WHEEL / CONTRACT / BATTLE / PROMO / REF ==== */
 const DAILY_DAY = 86400;
 const DAILY_RESET_AFTER = 2 * DAILY_DAY;
 const DAILY_BASE = [
@@ -417,7 +355,6 @@ function contractCreate(userId, itemIds) {
   return { chosen, totalValue };
 }
 
-// [FIX #3 + #4] Battle: provably-fair HMAC + payout = сумма предметов
 function battleJoin(userId, caseSlug, currency, bet) {
   currency = currency === 'stars' ? 'stars' : 'points';
   const c = db.prepare('SELECT * FROM cases WHERE slug = ? AND is_active = 1').get(caseSlug);
@@ -425,74 +362,42 @@ function battleJoin(userId, caseSlug, currency, bet) {
   const price = currency === 'stars' ? c.price_stars : c.price_points;
   if (price !== Number(bet)) throw new Error('bet_mismatch');
   if (db.prepare('SELECT 1 FROM battle_queue WHERE user_id = ?').get(userId)) throw new Error('already_in_queue');
-
-  const { clientSeed, nonce } = debitAndNonce(userId, currency, price);
-
+  debitAndNonce(userId, currency, price);
   const opponent = db.prepare(
     'SELECT * FROM battle_queue WHERE case_id = ? AND currency = ? AND bet = ? AND user_id != ? ORDER BY id LIMIT 1'
   ).get(c.id, currency, price, userId);
-
   if (!opponent) {
-    db.prepare('INSERT INTO battle_queue (user_id, case_id, currency, bet, nonce, created_at) VALUES (?,?,?,?,?,?)')
-      .run(userId, c.id, currency, price, nonce, now());
+    db.prepare('INSERT INTO battle_queue (user_id, case_id, currency, bet, created_at) VALUES (?,?,?,?,?)')
+      .run(userId, c.id, currency, price, now());
     return { status: 'waiting' };
   }
-
   db.prepare('DELETE FROM battle_queue WHERE id = ?').run(opponent.id);
-
   const items = db.prepare('SELECT * FROM case_items WHERE case_id = ?').all(c.id);
   if (!items.length) { credit(userId, currency, price); throw new Error('empty_case'); }
-
-  const p1 = opponent.user_id;
-  const p2 = userId;
-  const p1u = db.prepare('SELECT client_seed FROM users WHERE id = ?').get(p1);
-  const p1ClientSeed = p1u.client_seed;
-  const p1Nonce = opponent.nonce;
-  const p2ClientSeed = clientSeed;
-  const p2Nonce = nonce;
-
-  const seed = randSeed(), seedHash = hash(seed);
-  const r1 = hmacFloat(seed, p1ClientSeed + ':battle', p1Nonce);
-  const r2 = hmacFloat(seed, p2ClientSeed + ':battle', p2Nonce);
-  const item1 = weightedPick(items, r1);
-  const item2 = weightedPick(items, r2);
-
-  const winnerId = (item1.price_points >= item2.price_points) ? p2 : p1;
-
+  const item1 = weightedPick(items, Math.random());
+  const item2 = weightedPick(items, Math.random());
+  const winnerId = (item1.price_points >= item2.price_points) ? userId : opponent.user_id;
+  const p1 = opponent.user_id, p2 = userId;
   for (const it of [item1, item2]) {
     db.prepare("INSERT INTO inventory (user_id, item_id, name, rarity, price_points, price_stars, image, status, acquired_at) VALUES (?,?,?,?,?,?,?,'owned',?)")
       .run(winnerId, it.id, it.name, it.rarity, it.price_points, it.price_stars || 0, it.image, now());
   }
-
-  // [FIX #4] Payout = сумма значений предметов победителя в валюте ставки
-  const valueField = currency === 'stars' ? 'price_stars' : 'price_points';
-  const winValue = Math.floor((item1[valueField] || 0) + (item2[valueField] || 0));
-  const mult = price > 0 ? winValue / price : 0;
-
-  const resultPayload = JSON.stringify({
-    winnerId,
-    serverSeed: seed, serverSeedHash: seedHash,
-    item1: { name: item1.name, rarity: item1.rarity, price_points: item1.price_points, price_stars: item1.price_stars, image: item1.image },
-    item2: { name: item2.name, rarity: item2.rarity, price_points: item2.price_points, price_stars: item2.price_stars, image: item2.image },
-    p1: { clientSeed: p1ClientSeed, nonce: p1Nonce },
-    p2: { clientSeed: p2ClientSeed, nonce: p2Nonce }
-  });
-
   const bInfo = db.prepare(
     'INSERT INTO battles (case_id, player1_id, player2_id, winner_id, item1_json, item2_json, currency, bet, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
   ).run(c.id, p1, p2, winnerId, JSON.stringify(item1), JSON.stringify(item2), currency, price, now());
-
-  const resultJSON = JSON.stringify(Object.assign({ battleId: bInfo.lastInsertRowid }, JSON.parse(resultPayload)));
-
-  for (const [uid, won, cs, n] of [[p1, winnerId === p1, p1ClientSeed, p1Nonce], [p2, winnerId === p2, p2ClientSeed, p2Nonce]]) {
-    db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(uid, 'battle', price, currency, won ? winValue : 0, won ? mult : 0, resultJSON, seed, seedHash, cs, n, now());
+  const resultPayload = JSON.stringify({
+    battleId: bInfo.lastInsertRowid, winnerId,
+    item1: { name: item1.name, rarity: item1.rarity, price_points: item1.price_points, image: item1.image },
+    item2: { name: item2.name, rarity: item2.rarity, price_points: item2.price_points, image: item2.image }
+  });
+  for (const [uid, won] of [[p1, winnerId === p1], [p2, winnerId === p2]]) {
+    db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, created_at) VALUES (?,?,?,?,?,?,?,?)')
+      .run(uid, 'battle', price, currency, won ? price * 2 : 0, won ? 2 : 0, resultPayload, now());
   }
-
   notifyUser(p1, 'battle:matched', { battleId: bInfo.lastInsertRowid, winnerId, youWin: winnerId === p1, item1, item2, opponent: p2 });
   notifyUser(p2, 'battle:matched', { battleId: bInfo.lastInsertRowid, winnerId, youWin: winnerId === p2, item1, item2, opponent: p1 });
   pushBalance(p1); pushBalance(p2);
-  return { status: 'matched', battleId: bInfo.lastInsertRowid, winnerId, youWin: winnerId === userId, item1, item2, winValue };
+  return { status: 'matched', battleId: bInfo.lastInsertRowid, winnerId, youWin: winnerId === userId, item1, item2 };
 }
 
 function checkAutoPromo(userId) {
@@ -525,14 +430,12 @@ function creditReferralFromDeposit(userId, starsAmount) {
     pushBalance(u.ref_by);
   } catch(e) { console.error('[ref bonus]', e.message); }
 }
-// ============ END NEW ============
 
 function openCase(userId, slug, currency) {
   currency = currency === 'stars' ? 'stars' : 'points';
   const c = db.prepare('SELECT * FROM cases WHERE slug = ? AND is_active = 1').get(slug);
   if (!c) throw new Error('case_not_found');
   const price = currency === 'stars' ? c.price_stars : c.price_points;
-  if (!Number.isFinite(price) || price < 0) throw new Error('bad_price');
   let items = db.prepare('SELECT * FROM case_items WHERE case_id = ?').all(c.id);
   if (!items.length) throw new Error('empty_case');
   if (slug === 'free24') {
@@ -582,16 +485,15 @@ function openCase(userId, slug, currency) {
   return { item: win, reel, rollIndex: 50, serverSeed: seed, serverSeedHash: seedHash, rareAnim: isRareAnim, locked: !!lockedReason };
 }
 
-// [FIX #5] Все payout через Math.floor
 function playDice(userId, currency, bet, target) {
-  validateBet(bet);
+  bet = parseBet(bet);
   if (!Number.isFinite(target) || target < 2 || target > 98) throw new Error('bad_target');
   const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
   const seed = randSeed(), seedHash = hash(seed);
   const roll = Math.floor(hmacFloat(seed, clientSeed, nonce) * 10000) / 100;
   const win = roll < target;
   const mult = win ? 97 / target : 0;
-  const payout = win ? Math.floor(bet * mult) : 0;
+  const payout = win ? bet * mult : 0;
   if (payout) credit(userId, currency, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(userId, 'dice', bet, currency, payout, mult, JSON.stringify({ target, roll, win }), seed, seedHash, clientSeed, nonce, now());
@@ -600,14 +502,13 @@ function playDice(userId, currency, bet, target) {
 
 const PLINKO = { easy: [5.6,2.1,1.1,1,0.5,1,1.1,2.1,5.6], medium: [13,3,1.3,0.7,0.4,0.7,1.3,3,13], hard: [29,4,1.5,0.3,0.2,0.3,1.5,4,29] };
 function playPlinko(userId, currency, bet, risk) {
-  validateBet(bet);
+  bet = parseBet(bet);
   const table = PLINKO[risk]; if (!table) throw new Error('bad_risk');
   const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
   const seed = randSeed(), seedHash = hash(seed);
   let pos = 0; const pathArr = [];
   for (let i = 0; i < 8; i++) { const bit = hmacInt(seed, clientSeed, nonce * 100 + i, 2); pathArr.push(bit); pos += bit; }
-  const mult = table[pos];
-  const payout = Math.floor(bet * mult);
+  const mult = table[pos], payout = bet * mult;
   credit(userId, currency, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(userId, 'plinko', bet, currency, payout, mult, JSON.stringify({ risk, pos }), seed, seedHash, clientSeed, nonce, now());
@@ -615,14 +516,13 @@ function playPlinko(userId, currency, bet, risk) {
 }
 
 function playUpgrade(userId, currency, bet, targetMult) {
-  validateBet(bet);
+  bet = parseBet(bet);
   if (!Number.isFinite(targetMult) || targetMult < 1.1 || targetMult > 100) throw new Error('bad_mult');
   const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
   const seed = randSeed(), seedHash = hash(seed);
   const chance = 0.97 / targetMult;
   const roll = hmacFloat(seed, clientSeed, nonce);
-  const win = roll < chance;
-  const payout = win ? Math.floor(bet * targetMult) : 0;
+  const win = roll < chance, payout = win ? bet * targetMult : 0;
   if (payout) credit(userId, currency, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(userId, 'upgrade', bet, currency, payout, win ? targetMult : 0, JSON.stringify({ targetMult, roll, win }), seed, seedHash, clientSeed, nonce, now());
@@ -631,14 +531,13 @@ function playUpgrade(userId, currency, bet, targetMult) {
 
 const CRAFTS = { safe: { mult: 3, chance: 0.97 / 3 }, normal: { mult: 5, chance: 0.97 / 5 }, risky: { mult: 100, chance: 0.97 / 100 } };
 function playCrafts(userId, currency, bet, mode, slot) {
-  validateBet(bet);
+  bet = parseBet(bet);
   const cfg = CRAFTS[mode]; if (!cfg) throw new Error('bad_mode');
   const s = Number(slot); if (!Number.isInteger(s) || s < 0 || s > 8) throw new Error('bad_slot');
   const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
   const seed = randSeed(), seedHash = hash(seed);
   const winningSlot = hmacInt(seed, clientSeed, nonce, 9);
-  const win = s === winningSlot;
-  const payout = win ? Math.floor(bet * cfg.mult) : 0;
+  const win = s === winningSlot, payout = win ? bet * cfg.mult : 0;
   if (payout) credit(userId, currency, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(userId, 'crafts', bet, currency, payout, win ? cfg.mult : 0, JSON.stringify({ mode, slot: s, winningSlot, win }), seed, seedHash, clientSeed, nonce, now());
@@ -647,7 +546,7 @@ function playCrafts(userId, currency, bet, mode, slot) {
 
 const RACE_CHARS = ['Ice','Fire','Shadow','Storm','Leaf','Bolt'];
 function playRace(userId, currency, bet, character) {
-  validateBet(bet);
+  bet = parseBet(bet);
   if (RACE_CHARS.indexOf(character) === -1) throw new Error('bad_character');
   const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
   const seed = randSeed(), seedHash = hash(seed);
@@ -658,14 +557,14 @@ function playRace(userId, currency, bet, character) {
   }
   const winner = order[0];
   const win = winner === character, mult = win ? 5.5 : 0;
-  const payout = win ? Math.floor(bet * mult) : 0;
+  const payout = win ? bet * mult : 0;
   if (payout) credit(userId, currency, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(userId, 'race', bet, currency, payout, mult, JSON.stringify({ character, winner, order }), seed, seedHash, clientSeed, nonce, now());
   return { winner, order, win, multiplier: mult, payout, serverSeed: seed, serverSeedHash: seedHash };
 }
 
-// [FIX #1] Mines → БД (переживают рестарт)
+const minesSessions = new Map();
 function minesMult(mines, opened) {
   if (opened === 0) return 1;
   const safe = 25 - mines; let prob = 1;
@@ -673,9 +572,9 @@ function minesMult(mines, opened) {
   return Math.floor((0.97 / prob) * 100) / 100;
 }
 function minesStart(userId, currency, bet, minesCount) {
-  validateBet(bet);
+  bet = parseBet(bet);
   const m = Number(minesCount);
-  if (!Number.isInteger(m) || m < 3 || m > 24) throw new Error('bad_mines');
+  if (!Number.isFinite(m) || !Number.isInteger(m) || m < 3 || m > 24) throw new Error('bad_mines');
   const { clientSeed, nonce } = debitAndNonce(userId, currency, bet);
   const seed = randSeed(), seedHash = hash(seed);
   const positions = Array.from({ length: 25 }, (_, i) => i);
@@ -685,47 +584,45 @@ function minesStart(userId, currency, bet, minesCount) {
   }
   const mineSet = positions.slice(0, m);
   const id = crypto.randomBytes(8).toString('hex');
-  db.prepare('INSERT INTO mines_sessions (id, user_id, currency, bet, mines, mine_set, opened, seed, seed_hash, client_seed, nonce, active, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?)')
-    .run(id, userId, currency, bet, m, JSON.stringify(mineSet), '[]', seed, seedHash, clientSeed, nonce, now());
+  minesSessions.set(id, { id, userId, currency, bet, mines: m, mineSet, opened: [], seed, seedHash, clientSeed, nonce, active: true });
   return { id, mines: m, bet };
 }
 function minesOpen(userId, id, cell) {
-  const row = db.prepare('SELECT * FROM mines_sessions WHERE id = ? AND user_id = ? AND active = 1').get(id, userId);
-  if (!row) throw new Error('session_not_found');
   if (!Number.isInteger(cell) || cell < 0 || cell > 24) throw new Error('bad_cell');
-  const opened = JSON.parse(row.opened || '[]');
-  if (opened.indexOf(cell) !== -1) throw new Error('already_opened');
-  const mineSet = JSON.parse(row.mine_set);
-  if (mineSet.indexOf(cell) !== -1) {
-    db.prepare('UPDATE mines_sessions SET active = 0 WHERE id = ?').run(id);
+  const s = minesSessions.get(id);
+  if (!s || s.userId !== userId || !s.active) throw new Error('session_not_found');
+  if (s.opened.indexOf(cell) !== -1) throw new Error('already_opened');
+  if (s.mineSet.indexOf(cell) !== -1) {
+    s.active = false;
     db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(userId, 'mines', row.bet, row.currency, 0, 0, JSON.stringify({ boom: true, cell, mines: row.mines }), row.seed, row.seed_hash, row.client_seed, row.nonce, now());
-    return { boom: true, cell, mineSet, payout: 0 };
+      .run(userId, 'mines', s.bet, s.currency, 0, 0, JSON.stringify({ boom: true, cell, mines: s.mines }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
+    minesSessions.delete(id);
+    return { boom: true, cell, mineSet: s.mineSet, payout: 0 };
   }
-  opened.push(cell);
-  const mult = minesMult(row.mines, opened.length);
-  const payout = Math.floor(row.bet * mult);
-  if (opened.length === 25 - row.mines) {
-    db.prepare('UPDATE mines_sessions SET active = 0 WHERE id = ?').run(id);
-    credit(userId, row.currency, payout);
+  s.opened.push(cell);
+  const mult = minesMult(s.mines, s.opened.length);
+  const payout = s.bet * mult;
+  if (s.opened.length === 25 - s.mines) {
+    s.active = false;
+    credit(userId, s.currency, payout);
     db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(userId, 'mines', row.bet, row.currency, payout, mult, JSON.stringify({ win: true, auto: true }), row.seed, row.seed_hash, row.client_seed, row.nonce, now());
+      .run(userId, 'mines', s.bet, s.currency, payout, mult, JSON.stringify({ win: true, auto: true }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
+    minesSessions.delete(id);
     return { safe: true, cell, multiplier: mult, payout, autoCashout: true };
   }
-  db.prepare('UPDATE mines_sessions SET opened = ? WHERE id = ?').run(JSON.stringify(opened), id);
   return { safe: true, cell, multiplier: mult, nextPayout: payout };
 }
 function minesCashout(userId, id) {
-  const row = db.prepare('SELECT * FROM mines_sessions WHERE id = ? AND user_id = ? AND active = 1').get(id, userId);
-  if (!row) throw new Error('session_not_found');
-  const opened = JSON.parse(row.opened || '[]');
-  if (!opened.length) throw new Error('nothing_opened');
-  db.prepare('UPDATE mines_sessions SET active = 0 WHERE id = ?').run(id);
-  const mult = minesMult(row.mines, opened.length);
-  const payout = Math.floor(row.bet * mult);
-  credit(userId, row.currency, payout);
+  const s = minesSessions.get(id);
+  if (!s || s.userId !== userId || !s.active) throw new Error('session_not_found');
+  if (!s.opened.length) throw new Error('nothing_opened');
+  s.active = false;
+  const mult = minesMult(s.mines, s.opened.length);
+  const payout = s.bet * mult;
+  credit(userId, s.currency, payout);
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, 'mines', row.bet, row.currency, payout, mult, JSON.stringify({ win: true }), row.seed, row.seed_hash, row.client_seed, row.nonce, now());
+    .run(userId, 'mines', s.bet, s.currency, payout, mult, JSON.stringify({ win: true }), s.seed, s.seedHash, s.clientSeed, s.nonce, now());
+  minesSessions.delete(id);
   return { payout, multiplier: mult };
 }
 
@@ -744,7 +641,10 @@ app.get('/api/public/wallets', (_req, res) => {
   res.json({ ton: getSetting('wallet_ton') || '', gram: getSetting('wallet_gram') || '', crypto: getSetting('wallet_crypto') || '' });
 });
 
-app.use('/api', (req, res, next) => req.path.indexOf('/public') === 0 ? next() : authMiddleware(req, res, next));
+app.use('/api', (req, res, next) => {
+  if (req.path === '/public' || req.path.indexOf('/public/') === 0) return next();
+  return authMiddleware(req, res, next);
+});
 
 app.get('/api/me', (req, res) => res.json({ user: req.user }));
 app.get('/api/items', (_req, res) => {
@@ -764,12 +664,12 @@ app.post('/api/cases/:slug/open', (req, res) => {
   }
 });
 
-app.post('/api/games/dice', (req, res) => { try { res.json(playDice(req.user.id, req.body.currency, +req.body.bet, +req.body.target)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/plinko', (req, res) => { try { res.json(playPlinko(req.user.id, req.body.currency, +req.body.bet, req.body.risk)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/upgrade', (req, res) => { try { res.json(playUpgrade(req.user.id, req.body.currency, +req.body.bet, +req.body.targetMult)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/crafts', (req, res) => { try { res.json(playCrafts(req.user.id, req.body.currency, +req.body.bet, req.body.mode, +req.body.slot)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/race', (req, res) => { try { res.json(playRace(req.user.id, req.body.currency, +req.body.bet, req.body.character)); } catch (e) { res.status(400).json({ error: e.message }); } });
-app.post('/api/games/mines/start', (req, res) => { try { res.json(minesStart(req.user.id, req.body.currency, +req.body.bet, +req.body.mines)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/dice', (req, res) => { try { res.json(playDice(req.user.id, req.body.currency, req.body.bet, +req.body.target)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/plinko', (req, res) => { try { res.json(playPlinko(req.user.id, req.body.currency, req.body.bet, req.body.risk)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/upgrade', (req, res) => { try { res.json(playUpgrade(req.user.id, req.body.currency, req.body.bet, +req.body.targetMult)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/crafts', (req, res) => { try { res.json(playCrafts(req.user.id, req.body.currency, req.body.bet, req.body.mode, +req.body.slot)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/race', (req, res) => { try { res.json(playRace(req.user.id, req.body.currency, req.body.bet, req.body.character)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/games/mines/start', (req, res) => { try { res.json(minesStart(req.user.id, req.body.currency, req.body.bet, +req.body.mines)); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/games/mines/open', (req, res) => { try { res.json(minesOpen(req.user.id, req.body.id, +req.body.cell)); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/games/mines/cashout', (req, res) => { try { res.json(minesCashout(req.user.id, req.body.id)); } catch (e) { res.status(400).json({ error: e.message }); } });
 
@@ -778,7 +678,7 @@ app.post('/api/games/upgrade-v2', (req, res) => {
     const userId = req.user.id;
     const targetItemId = Number(req.body.targetItemId);
     const itemIds = Array.isArray(req.body.itemIds) ? req.body.itemIds.map(Number).filter(Boolean) : [];
-    const balAmt = Math.max(0, Math.floor(Number(req.body.balanceAmount) || 0));
+    const balAmt = Math.max(0, Number(req.body.balanceAmount) || 0);
     const currency = req.body.balanceCurrency === 'stars' ? 'stars' : 'points';
     const target = db.prepare('SELECT * FROM case_items WHERE id = ?').get(targetItemId);
     if (!target) return res.status(400).json({ error: 'target_not_found' });
@@ -822,7 +722,7 @@ app.post('/api/inventory/:id/sell', (req, res) => {
   if (item.locked_reason === 'free24_conditions') return res.status(400).json({ error: 'item_locked_free24' });
   db.prepare('UPDATE inventory SET status = ? WHERE id = ?').run('sold', item.id);
   const currency = req.body.currency === 'stars' ? 'stars' : 'points';
-  const amt = Math.floor(currency === 'stars' ? (item.price_stars || 0) : item.price_points);
+  const amt = currency === 'stars' ? (item.price_stars || 0) : item.price_points;
   credit(req.user.id, currency, amt);
   res.json({ ok: true, amount: amt, currency });
 });
@@ -903,6 +803,12 @@ app.get('/api/admin/overview', adminOnly, (req, res) => {
   const promos = db.prepare("SELECT COUNT(*) c FROM promos WHERE active=1").get().c;
   res.json({ users, starsDeposited: stars, pendingDeposits: pending, cases, promos });
 });
+app.get('/api/admin/stats', adminOnly, (req, res) => {
+  const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
+  const casesOpened = db.prepare("SELECT COUNT(*) c FROM games_history WHERE game='case'").get().c;
+  const deposits = db.prepare("SELECT COUNT(*) c FROM transactions WHERE type='deposit'").get().c;
+  res.json({ users, cases_opened: casesOpened, deposits, online: io ? io.engine.clientsCount : 0 });
+});
 app.get('/api/admin/users', adminOnly, (req, res) => {
   const q = '%' + (req.query.q || '') + '%';
   const users = db.prepare('SELECT id, tg_id, username, balance_stars, balance_points, is_admin, banned FROM users WHERE username LIKE ? OR CAST(tg_id AS TEXT) LIKE ? OR CAST(id AS TEXT) LIKE ? ORDER BY id DESC LIMIT 100').all(q, q, q);
@@ -911,11 +817,11 @@ app.get('/api/admin/users', adminOnly, (req, res) => {
 app.post('/api/admin/user-balance', adminOnly, (req, res) => {
   const { userId, currency, amount, mode } = req.body;
   const col = currency === 'stars' ? 'balance_stars' : 'balance_points';
-  const amt = Math.floor(Number(amount)) || 0;
+  const amt = Number(amount) || 0;
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   if (!u) return res.status(404).json({ error: 'user_not_found' });
   if (mode === 'set') db.prepare('UPDATE users SET ' + col + ' = ? WHERE id = ?').run(Math.max(0, amt), userId);
-  else db.prepare('UPDATE users SET ' + col + ' = MAX(0, ' + col + ' + ?) WHERE id = ?').run(amt, userId);
+  else db.prepare('UPDATE users SET ' + col + ' = ' + col + ' + ? WHERE id = ?').run(amt, userId);
   db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(userId, 'admin_adjust', currency, amt, JSON.stringify({ mode }), now());
   pushBalance(userId);
   res.json({ ok: true });
@@ -927,19 +833,14 @@ app.get('/api/admin/cases-full', adminOnly, (req, res) => {
 });
 app.post('/api/admin/case-update', adminOnly, (req, res) => {
   const { id, name, price_stars, price_points, image, is_active } = req.body;
-  const ps = price_stars != null ? Math.max(0, Math.round(Number(price_stars) || 0)) : null;
-  const pp = price_points != null ? Math.max(0, Math.round(Number(price_points) || 0)) : null;
   db.prepare('UPDATE cases SET name = COALESCE(?, name), price_stars = COALESCE(?, price_stars), price_points = COALESCE(?, price_points), image = COALESCE(?, image), is_active = COALESCE(?, is_active) WHERE id = ?')
-    .run(name ?? null, ps, pp, image ?? null, is_active ?? null, id);
+    .run(name ?? null, price_stars ?? null, price_points ?? null, image ?? null, is_active ?? null, id);
   res.json({ ok: true });
 });
 app.post('/api/admin/item-update', adminOnly, (req, res) => {
   const { id, name, weight, price_stars, price_points, image } = req.body;
-  const w = weight != null ? Math.max(1, Math.round(Number(weight) || 1)) : null;
-  const ps = price_stars != null ? Math.max(0, Math.round(Number(price_stars) || 0)) : null;
-  const pp = price_points != null ? Math.max(0, Math.round(Number(price_points) || 0)) : null;
   db.prepare('UPDATE case_items SET name = COALESCE(?, name), weight = COALESCE(?, weight), price_stars = COALESCE(?, price_stars), price_points = COALESCE(?, price_points), image = COALESCE(?, image) WHERE id = ?')
-    .run(name ?? null, w, ps, pp, image ?? null, id);
+    .run(name ?? null, weight ?? null, price_stars ?? null, price_points ?? null, image ?? null, id);
   res.json({ ok: true });
 });
 app.get('/api/admin/rigs', adminOnly, (req, res) => {
@@ -981,10 +882,8 @@ app.post('/api/admin/deposit/approve', adminOnly, (req, res) => {
   const { id, amount } = req.body;
   const d = db.prepare('SELECT * FROM deposit_requests WHERE id = ?').get(id);
   if (!d || d.status !== 'pending') return res.status(400).json({ error: 'not_pending' });
-  const amt = Math.floor(amount != null && Number(amount) > 0 ? Number(amount) : d.amount);
-  const r = db.prepare("UPDATE deposit_requests SET status='approved', admin_id=?, processed_at=?, amount=? WHERE id=? AND status='pending'")
-    .run(req.user.id, now(), amt, id);
-  if (r.changes === 0) return res.status(400).json({ error: 'not_pending' });
+  const amt = amount != null && Number(amount) > 0 ? Number(amount) : d.amount;
+  db.prepare('UPDATE deposit_requests SET status = ?, admin_id = ?, processed_at = ?, amount = ? WHERE id = ?').run('approved', req.user.id, now(), amt, id);
   credit(d.user_id, 'stars', amt);
   db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(d.user_id, 'deposit', 'stars', amt, JSON.stringify({ via: d.method, deposit_id: d.id }), now());
@@ -994,9 +893,7 @@ app.post('/api/admin/deposit/approve', adminOnly, (req, res) => {
 });
 app.post('/api/admin/deposit/reject', adminOnly, (req, res) => {
   const { id } = req.body;
-  const r = db.prepare("UPDATE deposit_requests SET status='rejected', admin_id=?, processed_at=? WHERE id=? AND status='pending'")
-    .run(req.user.id, now(), id);
-  if (r.changes === 0) return res.status(400).json({ error: 'not_pending' });
+  db.prepare('UPDATE deposit_requests SET status = ?, admin_id = ?, processed_at = ? WHERE id = ?').run('rejected', req.user.id, now(), id);
   res.json({ ok: true });
 });
 
@@ -1006,7 +903,7 @@ app.post('/api/admin/promo', adminOnly, (req, res) => {
   if (!code) return res.status(400).json({ error: 'bad_code' });
   try {
     db.prepare('INSERT INTO promos (code, amount_stars, amount_points, max_uses, active, expires_at, created_at) VALUES (?, ?, ?, ?, 1, ?, ?)')
-      .run(String(code).toUpperCase(), Math.floor(Number(amount_stars)||0), Math.floor(Number(amount_points)||0), Number(max_uses)||0, expires_at ? Number(expires_at) : null, now());
+      .run(String(code).toUpperCase(), Number(amount_stars)||0, Number(amount_points)||0, Number(max_uses)||0, expires_at ? Number(expires_at) : null, now());
     res.json({ ok: true });
   } catch(e) { res.status(400).json({ error: 'exists' }); }
 });
@@ -1026,16 +923,14 @@ app.post('/api/admin/wallet', adminOnly, (req, res) => {
 });
 
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
-const userSockets = new Map();
+io = new Server(server, { cors: { origin: '*' } });
 
 let rocket = null, rocketHistory = [], rocketTimer = null;
 
 function startWaiting() {
   if (rocketTimer) clearInterval(rocketTimer);
   const seed = randSeed();
-  const roundId = crypto.randomBytes(8).toString('hex');
-  rocket = { roundId, phase: 'waiting', seed, seedHash: hash(seed), startAt: Date.now() + 5000, players: new Map() };
+  rocket = { phase: 'waiting', seed, seedHash: hash(seed), startAt: Date.now() + 5000, players: new Map() };
   io.emit('rocket:state', { phase: 'waiting', startAt: rocket.startAt, seedHash: rocket.seedHash, history: rocketHistory });
   rocketTimer = setTimeout(startRunning, 5000);
 }
@@ -1062,23 +957,15 @@ function startRunning() {
 function crash() {
   if (rocketTimer) clearInterval(rocketTimer);
   const cp = rocket.crashPoint;
-  const roundId = rocket.roundId;
   io.emit('rocket:crash', { crashPoint: cp, seed: rocket.seed });
   rocketHistory = [cp].concat(rocketHistory).slice(0, 30);
-  try { db.prepare('UPDATE rocket_bets SET settled = 1 WHERE round_id = ? AND settled = 0').run(roundId); } catch(e) {}
   rocket = null;
   rocketTimer = setTimeout(startWaiting, 3000);
 }
 function doCashout(p, mult) {
   if (p.cashedAt) return;
   p.cashedAt = mult;
-  const payout = Math.floor(p.bet * mult);
-  if (rocket) {
-    try {
-      db.prepare('UPDATE rocket_bets SET cashed_at = ? WHERE round_id = ? AND user_id = ? AND cashed_at IS NULL')
-        .run(mult, rocket.roundId, p.userId);
-    } catch(e) {}
-  }
+  const payout = p.bet * mult;
   credit(p.userId, p.currency, payout);
   io.emit('rocket:player-cashed', { userId: p.userId, mult, payout });
 }
@@ -1120,12 +1007,8 @@ io.on('connection', (socket) => {
     if (rocket.players.has(user.id)) return socket.emit('rocket:error', 'already_bet');
     const amt = Number(data && data.amount);
     const currency = data && data.currency === 'stars' ? 'stars' : 'points';
-    if (!Number.isFinite(amt) || !Number.isInteger(amt) || amt < 1) return socket.emit('rocket:error', 'bad_amount');
+    if (!amt || amt < 1) return socket.emit('rocket:error', 'bad_amount');
     try { debitAndNonce(user.id, currency, amt); } catch (e) { return socket.emit('rocket:error', e.message); }
-    try {
-      db.prepare('INSERT INTO rocket_bets (round_id, user_id, currency, bet, auto_cashout, created_at) VALUES (?,?,?,?,?,?)')
-        .run(rocket.roundId, user.id, currency, amt, data.autoCashout || null, now());
-    } catch(e) { console.error('[rocket bet persist]', e.message); }
     rocket.players.set(user.id, { userId: user.id, username: user.username || 'Игрок ' + user.id, bet: amt, currency, cashedAt: null, autoCashout: data.autoCashout || null });
     io.emit('rocket:player-joined', { userId: user.id, username: user.username || 'Игрок ' + user.id, amount: amt });
   });
@@ -1223,8 +1106,8 @@ app.get('/api/admin/promos-v2', authAdmin, (req, res) => {
 });
 app.post('/api/admin/promo-v2', authAdmin, (req, res) => {
   const code = String(req.body.code || '').trim().toUpperCase();
-  const amount_stars  = Math.floor(Number(req.body.amount_stars))  || 0;
-  const amount_points = Math.floor(Number(req.body.amount_points)) || 0;
+  const amount_stars  = Number(req.body.amount_stars)  || 0;
+  const amount_points = Number(req.body.amount_points) || 0;
   const max_uses      = Number(req.body.max_uses)      || 0;
   const case_id = req.body.case_id ? Number(req.body.case_id) : null;
   const item_id = req.body.item_id ? Number(req.body.item_id) : null;
@@ -1244,12 +1127,12 @@ app.post('/api/promo/redeem-v2', authUser, (req, res) => {
   if (!code) return res.status(400).json({ error: 'empty' });
   const promo = db.prepare('SELECT * FROM promos WHERE code = ? AND active = 1').get(code);
   if (!promo) return res.status(404).json({ error: 'not_found' });
-  if (promo.max_uses > 0 && promo.uses >= promo.max_uses) return res.status(400).json({ error: 'limit_reached' });
   if (promo.expires_at && promo.expires_at < now()) return res.status(400).json({ error: 'expired' });
+  if (promo.max_uses > 0 && promo.uses >= promo.max_uses) return res.status(400).json({ error: 'limit_reached' });
   if (db.prepare('SELECT 1 FROM promo_uses WHERE promo_id = ? AND user_id = ?').get(promo.id, req.user.id))
     return res.status(400).json({ error: 'already_used' });
-  if (promo.amount_stars > 0) credit(req.user.id, 'stars', promo.amount_stars);
-  if (promo.amount_points > 0) credit(req.user.id, 'points', promo.amount_points);
+  if (promo.amount_stars > 0) db.prepare('UPDATE users SET balance_stars = balance_stars + ? WHERE id = ?').run(promo.amount_stars, req.user.id);
+  if (promo.amount_points > 0) db.prepare('UPDATE users SET balance_points = balance_points + ? WHERE id = ?').run(promo.amount_points, req.user.id);
   let grantedItem = null;
   if (promo.case_id){
     const items = db.prepare('SELECT * FROM case_items WHERE case_id = ?').all(promo.case_id);
@@ -1265,8 +1148,6 @@ app.post('/api/promo/redeem-v2', authUser, (req, res) => {
   }
   db.prepare('INSERT INTO promo_uses (promo_id, user_id, created_at) VALUES (?,?,?)').run(promo.id, req.user.id, now());
   db.prepare('UPDATE promos SET uses = uses + 1 WHERE id = ?').run(promo.id);
-  db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(req.user.id, 'promo', 'stars', promo.amount_stars || 0, JSON.stringify({ code: promo.code, points: promo.amount_points || 0, item: grantedItem ? grantedItem.name : null }), now());
   pushBalance(req.user.id);
   res.json({ ok: true, stars: promo.amount_stars, points: promo.amount_points, item: grantedItem });
 });
@@ -1388,8 +1269,7 @@ app.post('/api/admin/free24/approve', adminOnly, async (req, res) => {
   const { requestId } = req.body;
   const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(requestId);
   if (!r || r.status !== 'pending') return res.status(400).json({ error: 'not_pending' });
-  const upd = db.prepare("UPDATE free24_withdraw_requests SET status='approved', admin_id=?, processed_at=? WHERE id=? AND status='pending'").run(req.user.id, now(), requestId);
-  if (upd.changes === 0) return res.status(400).json({ error: 'not_pending' });
+  db.prepare('UPDATE free24_withdraw_requests SET status = ?, admin_id = ?, processed_at = ? WHERE id = ?').run('approved', req.user.id, now(), requestId);
   db.prepare("UPDATE inventory SET status = 'withdrawn', locked_reason = NULL WHERE id = ?").run(r.inventory_id);
   try { const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id); if (bot && u) await bot.api.sendMessage(u.tg_id, '✅ Заявка на вывод скина «' + r.item_name + '» одобрена.'); } catch(e) {}
   res.json({ ok: true });
@@ -1398,13 +1278,12 @@ app.post('/api/admin/free24/reject', adminOnly, async (req, res) => {
   const { requestId, note } = req.body;
   const r = db.prepare('SELECT * FROM free24_withdraw_requests WHERE id = ?').get(requestId);
   if (!r || r.status !== 'pending') return res.status(400).json({ error: 'not_pending' });
-  const upd = db.prepare("UPDATE free24_withdraw_requests SET status='rejected', admin_id=?, note=?, processed_at=? WHERE id=? AND status='pending'").run(req.user.id, note || null, now(), requestId);
-  if (upd.changes === 0) return res.status(400).json({ error: 'not_pending' });
+  db.prepare('UPDATE free24_withdraw_requests SET status = ?, admin_id = ?, note = ?, processed_at = ? WHERE id = ?').run('rejected', req.user.id, note || null, now(), requestId);
   try { const u = db.prepare('SELECT tg_id FROM users WHERE id = ?').get(r.user_id); if (bot && u) await bot.api.sendMessage(u.tg_id, '❌ Заявка на вывод скина «' + r.item_name + '» отклонена.' + (note ? '\nПричина: ' + note : '')); } catch(e) {}
   res.json({ ok: true });
 });
 
-// ============ NEW ENDPOINTS ============
+/* ==== NEW ENDPOINTS ==== */
 
 app.get('/api/daily/status', (req, res) => {
   const r = ensureDailyRow(req.user.id);
@@ -1495,14 +1374,15 @@ app.post('/api/contracts/create', (req, res) => {
   catch(e) { res.status(400).json({ error: e.message }); }
 });
 
+/* API 404 (перед catch-all) */
 app.all('/api/*', (_req, res) => res.status(404).json({ error: 'not_found' }));
 
+/* catch-all — ПОСЛЕДНИМ */
 app.get('*', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-recoverOnStartup();
 startWaiting();
 server.listen(PORT, '0.0.0.0', () => {
-  console.log('Tolly Gift running on port ' + PORT + ' [ALL FIXED 2025-04]');
+  console.log('Tolly Gift running on port ' + PORT + ' [FULL + FIXED]');
 });
