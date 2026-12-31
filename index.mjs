@@ -12,9 +12,6 @@ const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL ||
 const PORT = Number(process.env.PORT || 8080);
 const ADMIN_IDS = new Set((process.env.ADMIN_IDS || '').split(',').filter(Boolean).map(Number));
 const DEV_USER = null;
-// === ADDED: DEV-режим для тестов вне Telegram ===
-// Задай env DEV_TG_ID=111111 → все запросы идут от юзера tg_id=111111 (данные хранятся в SQLite).
-// В ПРОДЕ не задавай!
 const DEV_TG_ID = Number(process.env.DEV_TG_ID || 0);
 const START_BAL_POINTS = Number(process.env.START_BALANCE || 1000);
 const START_BAL_STARS = Number(process.env.START_STARS || 0);
@@ -144,7 +141,6 @@ function setSetting(key, val) {
 }
 
 function verifyInitData(initData) {
-  // === ADDED: DEV fallback ===
   if ((!BOT_TOKEN || !initData) && DEV_TG_ID) {
     return { user: { id: DEV_TG_ID, username: 'dev', first_name: 'Dev' }, startParam: undefined };
   }
@@ -197,18 +193,12 @@ function adminOnly(req, res, next) {
   next();
 }
 
-/* === FIX: алиасы для новых маршрутов (PROMO V2 / AUTHOR CODES) === */
 const authAdmin = adminOnly;
 const authUser = (req, res, next) => {
   if (!req.user) return res.status(401).json({ error: 'unauthorized' });
   next();
 };
-/* === /FIX === */
 
-/* === ADDED: real-time sync helpers ===
-   notifyUser / notifyAll объявлены как function-декларации → хойстятся.
-   userSockets и io — const, инициализируются при загрузке модуля.
-   Вызовы происходят только в рантайме (в обработчиках запросов), так что TDZ не страшен. */
 function notifyUser(userId, event, data) {
   const set = userSockets.get(userId);
   if (set) for (const s of set) { try { s.emit(event, data); } catch(e) {} }
@@ -230,13 +220,13 @@ function debitAndNonce(userId, currency, amount) {
   if ((u[col] || 0) < amount) throw new Error('insufficient_balance');
   const nonce = u.nonce + 1;
   db.prepare('UPDATE users SET ' + col + ' = ' + col + ' - ?, nonce = ? WHERE id = ?').run(amount, nonce, userId);
-  pushBalance(userId); // === ADDED ===
+  pushBalance(userId);
   return { clientSeed: u.client_seed, nonce };
 }
 function credit(userId, currency, amount) {
   const col = currency === 'stars' ? 'balance_stars' : 'balance_points';
   db.prepare('UPDATE users SET ' + col + ' = ' + col + ' + ? WHERE id = ?').run(amount, userId);
-  pushBalance(userId); // === ADDED ===
+  pushBalance(userId);
 }
 
 function openCase(userId, slug, currency) {
@@ -276,13 +266,9 @@ function openCase(userId, slug, currency) {
   db.prepare('INSERT INTO games_history (user_id, game, bet, currency, payout, multiplier, result, server_seed, server_seed_hash, client_seed, nonce, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(userId, 'case', price, currency, 0, 0, JSON.stringify({ slug, item: win.name, rarity: win.rarity, image: win.image }), seed, seedHash, clientSeed, nonce, now());
 
-  // === ADDED: live-drop всем пользователям ===
   try {
     const uname = db.prepare('SELECT username FROM users WHERE id = ?').get(userId);
-    notifyAll('live:drop', {
-      username: uname && uname.username,
-      result: JSON.stringify({ slug, item: win.name, rarity: win.rarity, image: win.image })
-    });
+    notifyAll('live:drop', { username: uname && uname.username, result: JSON.stringify({ slug, item: win.name, rarity: win.rarity, image: win.image }) });
   } catch(e) {}
 
   const isRareAnim = (win.rarity === 'mythic' || win.rarity === 'legendary') || Math.random() < 0.01;
@@ -446,6 +432,11 @@ app.use('/api', (req, res, next) => req.path.indexOf('/public') === 0 ? next() :
 
 app.get('/api/me', (req, res) => res.json({ user: req.user }));
 
+app.get('/api/items', (_req, res) => {
+  const items = db.prepare('SELECT ci.*, c.slug AS case_slug FROM case_items ci JOIN cases c ON c.id = ci.case_id WHERE ci.price_points > 0 ORDER BY ci.id DESC').all();
+  res.json({ items });
+});
+
 app.get('/api/cases/:slug/items', (req, res) => {
   const c = db.prepare('SELECT * FROM cases WHERE slug = ?').get(req.params.slug);
   if (!c) return res.status(404).json({ error: 'not_found' });
@@ -465,7 +456,6 @@ app.post('/api/games/mines/start', (req, res) => { try { res.json(minesStart(req
 app.post('/api/games/mines/open', (req, res) => { try { res.json(minesOpen(req.user.id, req.body.id, +req.body.cell)); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/games/mines/cashout', (req, res) => { try { res.json(minesCashout(req.user.id, req.body.id)); } catch (e) { res.status(400).json({ error: e.message }); } });
 
-// === ADDED: /api/games/upgrade-v2 (апгрейд предметов, вызывается из фронта) ===
 app.post('/api/games/upgrade-v2', (req, res) => {
   try {
     const userId = req.user.id;
@@ -493,8 +483,6 @@ app.post('/api/games/upgrade-v2', (req, res) => {
     if (totalValue <= 0) return res.status(400).json({ error: 'no_value' });
 
     const chance = Math.min(0.95, totalValue / targetValue);
-
-    // debit (бросает при недостатке, инкрементит nonce, пушит баланс)
     const { clientSeed, nonce } = debitAndNonce(userId, currency, balAmt);
 
     for (const it of ownedItems) {
@@ -536,7 +524,6 @@ app.get('/api/leaderboard', (_req, res) => {
   res.json({ rows });
 });
 
-/* ---- STARS ---- */
 let bot = null;
 app.post('/api/stars/invoice', async (req, res) => {
   try {
@@ -552,7 +539,6 @@ app.post('/api/stars/invoice', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-/* ---- DEPOSIT REQUESTS (TON / GRAM / CRYPTO) ---- */
 app.post('/api/deposit/request', (req, res) => {
   const method = String(req.body.method || '').toLowerCase();
   const amount = Number(req.body.amount);
@@ -568,7 +554,6 @@ app.get('/api/deposit/mine', (req, res) => {
   res.json({ rows });
 });
 
-/* ---- PROMO (legacy) ---- */
 app.post('/api/promo/redeem', (req, res) => {
   const code = String(req.body.code || '').trim().toUpperCase();
   if (!code) return res.status(400).json({ error: 'empty' });
@@ -587,7 +572,31 @@ app.post('/api/promo/redeem', (req, res) => {
   res.json({ ok: true, stars: p.amount_stars, points: p.amount_points });
 });
 
-/* ---- ADMIN ---- */
+app.get('/api/profile/stats', (req, res) => {
+  const userId = req.user.id;
+  const totalGames = db.prepare('SELECT COUNT(*) c FROM games_history WHERE user_id = ?').get(userId).c;
+  const casesOpened = db.prepare("SELECT COUNT(*) c FROM games_history WHERE user_id = ? AND game = 'case'").get(userId).c;
+  const wag = db.prepare('SELECT COALESCE(SUM(bet),0) s FROM games_history WHERE user_id = ?').get(userId).s;
+  const won = db.prepare('SELECT COALESCE(SUM(payout),0) s FROM games_history WHERE user_id = ?').get(userId).s;
+  const bestDropRow = db.prepare("SELECT result, created_at FROM games_history WHERE user_id = ? AND game = 'case' ORDER BY id DESC LIMIT 1").get(userId);
+  let bestDrop = null;
+  if (bestDropRow) {
+    try {
+      const info = JSON.parse(bestDropRow.result || '{}');
+      const item = db.prepare('SELECT * FROM case_items WHERE name = ? LIMIT 1').get(info.item);
+      bestDrop = item || { name: info.item, rarity: info.rarity, image: info.image, price_points: 0, price_stars: 0 };
+    } catch(e) {}
+  }
+  const bestUpgradeRow = db.prepare("SELECT bet, currency, payout, multiplier, created_at FROM games_history WHERE user_id = ? AND multiplier > 1 ORDER BY multiplier DESC LIMIT 1").get(userId);
+  res.json({
+    totalGames, casesOpened,
+    totalWagered: wag, totalWon: won,
+    createdAt: req.user.created_at,
+    bestDrop,
+    bestUpgrade: bestUpgradeRow || null
+  });
+});
+
 app.get('/api/admin/overview', adminOnly, (req, res) => {
   const users = db.prepare('SELECT COUNT(*) c FROM users').get().c;
   const stars = db.prepare("SELECT COALESCE(SUM(amount),0) s FROM transactions WHERE type='deposit' AND currency='stars'").get().s;
@@ -610,7 +619,7 @@ app.post('/api/admin/user-balance', adminOnly, (req, res) => {
   if (mode === 'set') db.prepare('UPDATE users SET ' + col + ' = ? WHERE id = ?').run(Math.max(0, amt), userId);
   else db.prepare('UPDATE users SET ' + col + ' = ' + col + ' + ? WHERE id = ?').run(amt, userId);
   db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(userId, 'admin_adjust', currency, amt, JSON.stringify({ mode }), now());
-  pushBalance(userId); // === ADDED ===
+  pushBalance(userId);
   res.json({ ok: true });
 });
 app.get('/api/admin/cases-full', adminOnly, (req, res) => {
@@ -660,7 +669,6 @@ app.get('/api/admin/transactions', adminOnly, (req, res) => {
   res.json({ rows });
 });
 
-/* ---- DEPOSITS ADMIN ---- */
 app.get('/api/admin/deposits', adminOnly, (req, res) => {
   const status = req.query.status || '';
   let rows;
@@ -686,7 +694,6 @@ app.post('/api/admin/deposit/reject', adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-/* ---- PROMOS ADMIN (legacy) ---- */
 app.get('/api/admin/promos', adminOnly, (req, res) => {
   res.json({ rows: db.prepare('SELECT * FROM promos ORDER BY id DESC LIMIT 100').all() });
 });
@@ -704,7 +711,6 @@ app.delete('/api/admin/promo/:id', adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-/* ---- WALLETS ADMIN ---- */
 app.get('/api/admin/wallets', adminOnly, (req, res) => {
   res.json({ ton: getSetting('wallet_ton')||'', gram: getSetting('wallet_gram')||'', crypto: getSetting('wallet_crypto')||'' });
 });
@@ -715,11 +721,8 @@ app.post('/api/admin/wallet', adminOnly, (req, res) => {
   res.json({ ok: true });
 });
 
-/* ---- ROCKET ---- */
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
-
-// === ADDED: карта socket'ов по userId для адресных пушей ===
 const userSockets = new Map();
 
 let rocket = null, rocketHistory = [], rocketTimer = null;
@@ -767,7 +770,6 @@ function doCashout(p, mult) {
   io.emit('rocket:player-cashed', { userId: p.userId, mult, payout });
 }
 
-// === ADDED: stats helper ===
 function getStats() {
   try {
     return {
@@ -790,7 +792,6 @@ io.on('connection', (socket) => {
   if (!user) return socket.disconnect(true);
   socket.userId = user.id;
 
-  // === ADDED: регистрация socket'а за юзером ===
   if (!userSockets.has(user.id)) userSockets.set(user.id, new Set());
   userSockets.get(user.id).add(socket);
   socket.on('disconnect', () => {
@@ -798,20 +799,12 @@ io.on('connection', (socket) => {
     if (set) { set.delete(socket); if (!set.size) userSockets.delete(user.id); }
   });
 
-  // === ADDED: шлём свежую статистику и текущее состояние rocket ===
   const st = getStats(); if (st) socket.emit('stats', st);
   if (rocket) {
     try {
-      socket.emit('rocket:state', {
-        phase: rocket.phase,
-        startAt: rocket.startAt,
-        startedAt: rocket.startedAt,
-        seedHash: rocket.seedHash,
-        history: rocketHistory
-      });
+      socket.emit('rocket:state', { phase: rocket.phase, startAt: rocket.startAt, startedAt: rocket.startedAt, seedHash: rocket.seedHash, history: rocketHistory });
     } catch(e) {}
   }
-  // пушим актуальный баланс (на случай, если клиент откроется с устаревшим кэшем)
   pushBalance(user.id);
 
   socket.on('rocket:bet', (data) => {
@@ -871,10 +864,6 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('Telegram mode' + (DEV_TG_ID ? ' (DEV_TG_ID=' + DEV_TG_ID + ' — тестовый режим!)' : ''));
 });
 
-// ============================================================
-// PROMO V2 + AUTHOR CODES + 5% HOOK
-// ============================================================
-
 try { db.exec("ALTER TABLE promos ADD COLUMN case_id INTEGER"); } catch {}
 try { db.exec("ALTER TABLE promos ADD COLUMN item_id INTEGER"); } catch {}
 try { db.exec("ALTER TABLE users  ADD COLUMN author_id INTEGER"); } catch {}
@@ -933,7 +922,7 @@ function creditAuthorFromDeposit(userId, starsAmount){
     db.prepare('INSERT INTO transactions (user_id, type, currency, amount, meta, created_at) VALUES (?,?,?,?,?,?)')
       .run(u.author_id, 'author_bonus', 'stars', bonus,
            JSON.stringify({ from_user: userId, deposit: Number(starsAmount) }), now());
-    pushBalance(u.author_id); // === ADDED ===
+    pushBalance(u.author_id);
   } catch(e){ console.error('[author bonus]', e); }
 }
 
@@ -989,11 +978,10 @@ app.post('/api/promo/redeem-v2', authUser, (req, res) => {
   }
   db.prepare('INSERT INTO promo_uses (promo_id, user_id, created_at) VALUES (?,?,?)').run(promo.id, req.user.id, now());
   db.prepare('UPDATE promos SET uses = uses + 1 WHERE id = ?').run(promo.id);
-  pushBalance(req.user.id); // === ADDED ===
+  pushBalance(req.user.id);
   res.json({ ok: true, stars: promo.amount_stars, points: promo.amount_points, item: grantedItem });
 });
 
-// --- AUTHOR CODES ---
 app.get('/api/admin/author-codes', authAdmin, (req, res) => {
   const rows = db.prepare(`SELECT ac.*, u.username AS owner_username FROM author_codes ac LEFT JOIN users u ON u.id = ac.owner_user_id ORDER BY ac.id DESC`).all();
   res.json({ rows });
@@ -1027,11 +1015,8 @@ app.post('/api/author-code/redeem', authUser, (req, res) => {
   res.json({ ok: true, author_id: ac.owner_user_id });
 });
 
-// ============================================================
-// CATCH-ALL — ПОСЛЕДНИМ
-// ============================================================
 app.get('*', (_req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
-console.log('[patch] PROMO V2 + AUTHOR CODES loaded (fixed) + SYNC + DEV MODE + UPGRADE-V2');
+console.log('[patch] FULL SERVER + SYNC + DEV MODE + UPGRADE-V2 loaded');
